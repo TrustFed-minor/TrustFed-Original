@@ -1,0 +1,842 @@
+{
+  "generated_at": "2026-12-17T10:16:14.908520+00:00",
+  "summary": {
+    "session_id": 1,
+    "session_name": "Isolated banks",
+    "strategy": "prototype",
+    "status": "completed",
+    "current_round": 20,
+    "total_rounds": 20,
+    "cumulative_epsilon": 2.1657156590294435,
+    "delta": 1e-05,
+    "max_epsilon": 10.0,
+    "epsilon_by_bank": {
+      "bank_A": 2.1657156590294435,
+      "bank_B": 2.1657156590294435,
+      "bank_C": 2.1657156590294435
+    },
+    "validation": {
+      "threshold": 0.5293611288070679,
+      "loss": 0.6925439834594727,
+      "accuracy": 0.9996049772861939,
+      "precision": 0.9523809523809523,
+      "recall": 0.7142857142857143,
+      "f1": 0.8163265306122449,
+      "auc_roc": 0.9610419929875667,
+      "average_precision": 0.7535334657539213,
+      "mcc": 0.8246085326064541,
+      "fpr": 4.394541978862253e-05,
+      "tp": 40,
+      "fp": 2,
+      "tn": 45509,
+      "fn": 16,
+      "strategy": "prototype",
+      "features": [
+        "Time",
+        "V1",
+        "V2",
+        "V3",
+        "V4",
+        "V5",
+        "V6",
+        "V7",
+        "V8",
+        "V9",
+        "V10",
+        "V11",
+        "V12",
+        "V13",
+        "V14",
+        "V15",
+        "V16",
+        "V17",
+        "V18",
+        "V19",
+        "V20",
+        "V21",
+        "V22",
+        "V23",
+        "V24",
+        "V25",
+        "V26",
+        "V27",
+        "V28",
+        "Amount"
+      ]
+    },
+    "test": {
+      "threshold": 0.5293611288070679,
+      "loss": 0.6927206516265869,
+      "accuracy": 0.9995435473394076,
+      "precision": 0.9152542372881356,
+      "recall": 0.72,
+      "f1": 0.8059701492537313,
+      "auc_roc": 0.9673463886838004,
+      "average_precision": 0.7612896357382425,
+      "mcc": 0.8115644872243194,
+      "fpr": 8.789508842245895e-05,
+      "tp": 54,
+      "fp": 5,
+      "tn": 56881,
+      "fn": 21
+    },
+    "mechanism": "gaussian",
+    "registered_clients": 3,
+    "dropped_clients": 0,
+    "active_client_ids": [
+      "bank_A",
+      "bank_B",
+      "bank_C"
+    ],
+    "dropped_client_ids": [],
+    "responded_this_round": 0,
+    "is_training_active": false,
+    "non_iid_partitions": [
+      {
+        "client_id": 0,
+        "total_samples": 528,
+        "legit": 356,
+        "fraud": 172,
+        "fraud_ratio": 0.32575757575757575
+      },
+      {
+        "client_id": 1,
+        "total_samples": 98329,
+        "legit": 98091,
+        "fraud": 238,
+        "fraud_ratio": 0.0024204456467573146
+      },
+      {
+        "client_id": 2,
+        "total_samples": 128989,
+        "legit": 128982,
+        "fraud": 7,
+        "fraud_ratio": 5.426819341184132e-05
+      }
+    ]
+  },
+  "rounds": [
+    {
+      "round": 1,
+      "loss": 0.6923127174377441,
+      "accuracy": 0.9996049772861939,
+      "f1": 0.8163265306122449,
+      "precision": 0.9523809523809523,
+      "recall": 0.7142857142857143,
+      "auc_roc": 0.9467528650844224,
+      "clients": 3,
+      "cumulative_epsilon": 0.42335123559871907,
+      "duration_s": 0.124
+    },
+    {
+      "round": 2,
+      "loss": 0.6925323009490967,
+      "accuracy": 0.9996049772861939,
+      "f1": 0.8163265306122449,
+      "precision": 0.9523809523809523,
+      "recall": 0.7142857142857143,
+      "auc_roc": 0.9491323918550303,
+      "clients": 3,
+      "cumulative_epsilon": 0.615801541208149,
+      "duration_s": 0.104
+    },
+    {
+      "round": 3,
+      "loss": 0.6925769448280334,
+      "accuracy": 0.9996049772861939,
+      "f1": 0.8163265306122449,
+      "precision": 0.9523809523809523,
+      "recall": 0.7142857142857143,
+      "auc_roc": 0.9565756473317282,
+      "clients": 3,
+      "cumulative_epsilon": 0.767022032537103,
+      "duration_s": 0.104
+    },
+    {
+      "round": 4,
+      "loss": 0.6925557255744934,
+      "accuracy": 0.9996049772861939,
+      "f1": 0.8163265306122449,
+      "precision": 0.9523809523809523,
+      "recall": 0.7142857142857143,
+      "auc_roc": 0.9589532122532386,
+      "clients": 3,
+      "cumulative_epsilon": 0.8969598057188234,
+      "duration_s": 0.107
+    },
+    {
+      "round": 5,
+      "loss": 0.6926199793815613,
+      "accuracy": 0.9996049772861939,
+      "f1": 0.8163265306122449,
+      "precision": 0.9523809523809523,
+      "recall": 0.7142857142857143,
+      "auc_roc": 0.9606080319671539,
+      "clients": 3,
+      "cumulative_epsilon": 1.0125506277526435,
+      "duration_s": 0.098
+    },
+    {
+      "round": 6,
+      "loss": 0.6925948858261108,
+      "accuracy": 0.9996049772861939,
+      "f1": 0.8163265306122449,
+      "precision": 0.9523809523809523,
+      "recall": 0.7142857142857143,
+      "auc_roc": 0.9594919360154688,
+      "clients": 3,
+      "cumulative_epsilon": 1.1181505950444586,
+      "duration_s": 0.132
+    },
+    {
+      "round": 7,
+      "loss": 0.6926808953285217,
+      "accuracy": 0.9996049772861939,
+      "f1": 0.8163265306122449,
+      "precision": 0.9523809523809523,
+      "recall": 0.7142857142857143,
+      "auc_roc": 0.9622659906396256,
+      "clients": 3,
+      "cumulative_epsilon": 1.2161767902179068,
+      "duration_s": 0.12
+    },
+    {
+      "round": 8,
+      "loss": 0.6926661729812622,
+      "accuracy": 0.9996049772861939,
+      "f1": 0.8163265306122449,
+      "precision": 0.9523809523809523,
+      "recall": 0.7142857142857143,
+      "auc_roc": 0.9627348725739775,
+      "clients": 3,
+      "cumulative_epsilon": 1.3084972690274295,
+      "duration_s": 0.112
+    },
+    {
+      "round": 9,
+      "loss": 0.6925248503684998,
+      "accuracy": 0.9996049772861939,
+      "f1": 0.8163265306122449,
+      "precision": 0.9523809523809523,
+      "recall": 0.7142857142857143,
+      "auc_roc": 0.9605856668874402,
+      "clients": 3,
+      "cumulative_epsilon": 1.3959972690274294,
+      "duration_s": 0.123
+    },
+    {
+      "round": 10,
+      "loss": 0.6924959421157837,
+      "accuracy": 0.9996049772861939,
+      "f1": 0.8163265306122449,
+      "precision": 0.9523809523809523,
+      "recall": 0.7142857142857143,
+      "auc_roc": 0.9601530791613958,
+      "clients": 3,
+      "cumulative_epsilon": 1.478121967952188,
+      "duration_s": 0.145
+    },
+    {
+      "round": 11,
+      "loss": 0.6925790309906006,
+      "accuracy": 0.9996049772861939,
+      "f1": 0.8163265306122449,
+      "precision": 0.9523809523809523,
+      "recall": 0.7142857142857143,
+      "auc_roc": 0.9602078147512217,
+      "clients": 3,
+      "cumulative_epsilon": 1.5587176062087542,
+      "duration_s": 0.23
+    },
+    {
+      "round": 12,
+      "loss": 0.6925907731056213,
+      "accuracy": 0.9996049772861939,
+      "f1": 0.8163265306122449,
+      "precision": 0.9523809523809523,
+      "recall": 0.7142857142857143,
+      "auc_roc": 0.9617843566861387,
+      "clients": 3,
+      "cumulative_epsilon": 1.6337176062087544,
+      "duration_s": 0.105
+    },
+    {
+      "round": 13,
+      "loss": 0.6926308274269104,
+      "accuracy": 0.9996049772861939,
+      "f1": 0.8163265306122449,
+      "precision": 0.9523809523809523,
+      "recall": 0.7142857142857143,
+      "auc_roc": 0.9638278187063096,
+      "clients": 3,
+      "cumulative_epsilon": 1.7087176062087541,
+      "duration_s": 0.154
+    },
+    {
+      "round": 14,
+      "loss": 0.692672073841095,
+      "accuracy": 0.9996049772861939,
+      "f1": 0.8163265306122449,
+      "precision": 0.9523809523809523,
+      "recall": 0.7142857142857143,
+      "auc_roc": 0.9649466612467316,
+      "clients": 3,
+      "cumulative_epsilon": 1.7791545614140452,
+      "duration_s": 0.101
+    },
+    {
+      "round": 15,
+      "loss": 0.6926395297050476,
+      "accuracy": 0.9996049772861939,
+      "f1": 0.8163265306122449,
+      "precision": 0.9523809523809523,
+      "recall": 0.7142857142857143,
+      "auc_roc": 0.963922379832819,
+      "clients": 3,
+      "cumulative_epsilon": 1.847279561414045,
+      "duration_s": 0.119
+    },
+    {
+      "round": 16,
+      "loss": 0.6925950646400452,
+      "accuracy": 0.9996049772861939,
+      "f1": 0.8163265306122449,
+      "precision": 0.9523809523809523,
+      "recall": 0.7142857142857143,
+      "auc_roc": 0.9623758541890971,
+      "clients": 3,
+      "cumulative_epsilon": 1.9142498748403742,
+      "duration_s": 0.117
+    },
+    {
+      "round": 17,
+      "loss": 0.6925265192985535,
+      "accuracy": 0.9996049772861939,
+      "f1": 0.8163265306122449,
+      "precision": 0.9523809523809523,
+      "recall": 0.7142857142857143,
+      "auc_roc": 0.9602480326577247,
+      "clients": 3,
+      "cumulative_epsilon": 1.9794263188735808,
+      "duration_s": 0.126
+    },
+    {
+      "round": 18,
+      "loss": 0.6925422549247742,
+      "accuracy": 0.9996049772861939,
+      "f1": 0.8163265306122449,
+      "precision": 0.9523809523809523,
+      "recall": 0.7142857142857143,
+      "auc_roc": 0.9618149615320628,
+      "clients": 3,
+      "cumulative_epsilon": 2.0430106367839715,
+      "duration_s": 0.126
+    },
+    {
+      "round": 19,
+      "loss": 0.6925408244132996,
+      "accuracy": 0.9996049772861939,
+      "f1": 0.8163265306122449,
+      "precision": 0.9523809523809523,
+      "recall": 0.7142857142857143,
+      "auc_roc": 0.9622314620955059,
+      "clients": 3,
+      "cumulative_epsilon": 2.105044685727373,
+      "duration_s": 0.199
+    },
+    {
+      "round": 20,
+      "loss": 0.6925439834594727,
+      "accuracy": 0.9996049772861939,
+      "f1": 0.8163265306122449,
+      "precision": 0.9523809523809523,
+      "recall": 0.7142857142857143,
+      "auc_roc": 0.9610419929875667,
+      "clients": 3,
+      "cumulative_epsilon": 2.1657156590294435,
+      "duration_s": 0.129
+    }
+  ],
+  "client_updates": [
+    {
+      "client_id": "bank_A",
+      "round": 1,
+      "n_samples": 423,
+      "local_loss": null,
+      "local_accuracy": null,
+      "epsilon_spent": 0.42335123559871907
+    },
+    {
+      "client_id": "bank_B",
+      "round": 1,
+      "n_samples": 78664,
+      "local_loss": null,
+      "local_accuracy": null,
+      "epsilon_spent": 0.42335123559871907
+    },
+    {
+      "client_id": "bank_C",
+      "round": 1,
+      "n_samples": 103192,
+      "local_loss": null,
+      "local_accuracy": null,
+      "epsilon_spent": 0.42335123559871907
+    },
+    {
+      "client_id": "bank_A",
+      "round": 2,
+      "n_samples": 423,
+      "local_loss": null,
+      "local_accuracy": null,
+      "epsilon_spent": 0.615801541208149
+    },
+    {
+      "client_id": "bank_B",
+      "round": 2,
+      "n_samples": 78664,
+      "local_loss": null,
+      "local_accuracy": null,
+      "epsilon_spent": 0.615801541208149
+    },
+    {
+      "client_id": "bank_C",
+      "round": 2,
+      "n_samples": 103192,
+      "local_loss": null,
+      "local_accuracy": null,
+      "epsilon_spent": 0.615801541208149
+    },
+    {
+      "client_id": "bank_A",
+      "round": 3,
+      "n_samples": 423,
+      "local_loss": null,
+      "local_accuracy": null,
+      "epsilon_spent": 0.767022032537103
+    },
+    {
+      "client_id": "bank_B",
+      "round": 3,
+      "n_samples": 78664,
+      "local_loss": null,
+      "local_accuracy": null,
+      "epsilon_spent": 0.767022032537103
+    },
+    {
+      "client_id": "bank_C",
+      "round": 3,
+      "n_samples": 103192,
+      "local_loss": null,
+      "local_accuracy": null,
+      "epsilon_spent": 0.767022032537103
+    },
+    {
+      "client_id": "bank_A",
+      "round": 4,
+      "n_samples": 423,
+      "local_loss": null,
+      "local_accuracy": null,
+      "epsilon_spent": 0.8969598057188234
+    },
+    {
+      "client_id": "bank_B",
+      "round": 4,
+      "n_samples": 78664,
+      "local_loss": null,
+      "local_accuracy": null,
+      "epsilon_spent": 0.8969598057188234
+    },
+    {
+      "client_id": "bank_C",
+      "round": 4,
+      "n_samples": 103192,
+      "local_loss": null,
+      "local_accuracy": null,
+      "epsilon_spent": 0.8969598057188234
+    },
+    {
+      "client_id": "bank_A",
+      "round": 5,
+      "n_samples": 423,
+      "local_loss": null,
+      "local_accuracy": null,
+      "epsilon_spent": 1.0125506277526435
+    },
+    {
+      "client_id": "bank_B",
+      "round": 5,
+      "n_samples": 78664,
+      "local_loss": null,
+      "local_accuracy": null,
+      "epsilon_spent": 1.0125506277526435
+    },
+    {
+      "client_id": "bank_C",
+      "round": 5,
+      "n_samples": 103192,
+      "local_loss": null,
+      "local_accuracy": null,
+      "epsilon_spent": 1.0125506277526435
+    },
+    {
+      "client_id": "bank_A",
+      "round": 6,
+      "n_samples": 423,
+      "local_loss": null,
+      "local_accuracy": null,
+      "epsilon_spent": 1.1181505950444586
+    },
+    {
+      "client_id": "bank_B",
+      "round": 6,
+      "n_samples": 78664,
+      "local_loss": null,
+      "local_accuracy": null,
+      "epsilon_spent": 1.1181505950444586
+    },
+    {
+      "client_id": "bank_C",
+      "round": 6,
+      "n_samples": 103192,
+      "local_loss": null,
+      "local_accuracy": null,
+      "epsilon_spent": 1.1181505950444586
+    },
+    {
+      "client_id": "bank_A",
+      "round": 7,
+      "n_samples": 423,
+      "local_loss": null,
+      "local_accuracy": null,
+      "epsilon_spent": 1.2161767902179068
+    },
+    {
+      "client_id": "bank_B",
+      "round": 7,
+      "n_samples": 78664,
+      "local_loss": null,
+      "local_accuracy": null,
+      "epsilon_spent": 1.2161767902179068
+    },
+    {
+      "client_id": "bank_C",
+      "round": 7,
+      "n_samples": 103192,
+      "local_loss": null,
+      "local_accuracy": null,
+      "epsilon_spent": 1.2161767902179068
+    },
+    {
+      "client_id": "bank_A",
+      "round": 8,
+      "n_samples": 423,
+      "local_loss": null,
+      "local_accuracy": null,
+      "epsilon_spent": 1.3084972690274295
+    },
+    {
+      "client_id": "bank_B",
+      "round": 8,
+      "n_samples": 78664,
+      "local_loss": null,
+      "local_accuracy": null,
+      "epsilon_spent": 1.3084972690274295
+    },
+    {
+      "client_id": "bank_C",
+      "round": 8,
+      "n_samples": 103192,
+      "local_loss": null,
+      "local_accuracy": null,
+      "epsilon_spent": 1.3084972690274295
+    },
+    {
+      "client_id": "bank_A",
+      "round": 9,
+      "n_samples": 423,
+      "local_loss": null,
+      "local_accuracy": null,
+      "epsilon_spent": 1.3959972690274294
+    },
+    {
+      "client_id": "bank_B",
+      "round": 9,
+      "n_samples": 78664,
+      "local_loss": null,
+      "local_accuracy": null,
+      "epsilon_spent": 1.3959972690274294
+    },
+    {
+      "client_id": "bank_C",
+      "round": 9,
+      "n_samples": 103192,
+      "local_loss": null,
+      "local_accuracy": null,
+      "epsilon_spent": 1.3959972690274294
+    },
+    {
+      "client_id": "bank_A",
+      "round": 10,
+      "n_samples": 423,
+      "local_loss": null,
+      "local_accuracy": null,
+      "epsilon_spent": 1.478121967952188
+    },
+    {
+      "client_id": "bank_B",
+      "round": 10,
+      "n_samples": 78664,
+      "local_loss": null,
+      "local_accuracy": null,
+      "epsilon_spent": 1.478121967952188
+    },
+    {
+      "client_id": "bank_C",
+      "round": 10,
+      "n_samples": 103192,
+      "local_loss": null,
+      "local_accuracy": null,
+      "epsilon_spent": 1.478121967952188
+    },
+    {
+      "client_id": "bank_A",
+      "round": 11,
+      "n_samples": 423,
+      "local_loss": null,
+      "local_accuracy": null,
+      "epsilon_spent": 1.5587176062087542
+    },
+    {
+      "client_id": "bank_B",
+      "round": 11,
+      "n_samples": 78664,
+      "local_loss": null,
+      "local_accuracy": null,
+      "epsilon_spent": 1.5587176062087542
+    },
+    {
+      "client_id": "bank_C",
+      "round": 11,
+      "n_samples": 103192,
+      "local_loss": null,
+      "local_accuracy": null,
+      "epsilon_spent": 1.5587176062087542
+    },
+    {
+      "client_id": "bank_A",
+      "round": 12,
+      "n_samples": 423,
+      "local_loss": null,
+      "local_accuracy": null,
+      "epsilon_spent": 1.6337176062087544
+    },
+    {
+      "client_id": "bank_B",
+      "round": 12,
+      "n_samples": 78664,
+      "local_loss": null,
+      "local_accuracy": null,
+      "epsilon_spent": 1.6337176062087544
+    },
+    {
+      "client_id": "bank_C",
+      "round": 12,
+      "n_samples": 103192,
+      "local_loss": null,
+      "local_accuracy": null,
+      "epsilon_spent": 1.6337176062087544
+    },
+    {
+      "client_id": "bank_A",
+      "round": 13,
+      "n_samples": 423,
+      "local_loss": null,
+      "local_accuracy": null,
+      "epsilon_spent": 1.7087176062087541
+    },
+    {
+      "client_id": "bank_B",
+      "round": 13,
+      "n_samples": 78664,
+      "local_loss": null,
+      "local_accuracy": null,
+      "epsilon_spent": 1.7087176062087541
+    },
+    {
+      "client_id": "bank_C",
+      "round": 13,
+      "n_samples": 103192,
+      "local_loss": null,
+      "local_accuracy": null,
+      "epsilon_spent": 1.7087176062087541
+    },
+    {
+      "client_id": "bank_A",
+      "round": 14,
+      "n_samples": 423,
+      "local_loss": null,
+      "local_accuracy": null,
+      "epsilon_spent": 1.7791545614140452
+    },
+    {
+      "client_id": "bank_B",
+      "round": 14,
+      "n_samples": 78664,
+      "local_loss": null,
+      "local_accuracy": null,
+      "epsilon_spent": 1.7791545614140452
+    },
+    {
+      "client_id": "bank_C",
+      "round": 14,
+      "n_samples": 103192,
+      "local_loss": null,
+      "local_accuracy": null,
+      "epsilon_spent": 1.7791545614140452
+    },
+    {
+      "client_id": "bank_A",
+      "round": 15,
+      "n_samples": 423,
+      "local_loss": null,
+      "local_accuracy": null,
+      "epsilon_spent": 1.847279561414045
+    },
+    {
+      "client_id": "bank_B",
+      "round": 15,
+      "n_samples": 78664,
+      "local_loss": null,
+      "local_accuracy": null,
+      "epsilon_spent": 1.847279561414045
+    },
+    {
+      "client_id": "bank_C",
+      "round": 15,
+      "n_samples": 103192,
+      "local_loss": null,
+      "local_accuracy": null,
+      "epsilon_spent": 1.847279561414045
+    },
+    {
+      "client_id": "bank_A",
+      "round": 16,
+      "n_samples": 423,
+      "local_loss": null,
+      "local_accuracy": null,
+      "epsilon_spent": 1.9142498748403742
+    },
+    {
+      "client_id": "bank_B",
+      "round": 16,
+      "n_samples": 78664,
+      "local_loss": null,
+      "local_accuracy": null,
+      "epsilon_spent": 1.9142498748403742
+    },
+    {
+      "client_id": "bank_C",
+      "round": 16,
+      "n_samples": 103192,
+      "local_loss": null,
+      "local_accuracy": null,
+      "epsilon_spent": 1.9142498748403742
+    },
+    {
+      "client_id": "bank_A",
+      "round": 17,
+      "n_samples": 423,
+      "local_loss": null,
+      "local_accuracy": null,
+      "epsilon_spent": 1.9794263188735808
+    },
+    {
+      "client_id": "bank_B",
+      "round": 17,
+      "n_samples": 78664,
+      "local_loss": null,
+      "local_accuracy": null,
+      "epsilon_spent": 1.9794263188735808
+    },
+    {
+      "client_id": "bank_C",
+      "round": 17,
+      "n_samples": 103192,
+      "local_loss": null,
+      "local_accuracy": null,
+      "epsilon_spent": 1.9794263188735808
+    },
+    {
+      "client_id": "bank_A",
+      "round": 18,
+      "n_samples": 423,
+      "local_loss": null,
+      "local_accuracy": null,
+      "epsilon_spent": 2.0430106367839715
+    },
+    {
+      "client_id": "bank_B",
+      "round": 18,
+      "n_samples": 78664,
+      "local_loss": null,
+      "local_accuracy": null,
+      "epsilon_spent": 2.0430106367839715
+    },
+    {
+      "client_id": "bank_C",
+      "round": 18,
+      "n_samples": 103192,
+      "local_loss": null,
+      "local_accuracy": null,
+      "epsilon_spent": 2.0430106367839715
+    },
+    {
+      "client_id": "bank_A",
+      "round": 19,
+      "n_samples": 423,
+      "local_loss": null,
+      "local_accuracy": null,
+      "epsilon_spent": 2.105044685727373
+    },
+    {
+      "client_id": "bank_B",
+      "round": 19,
+      "n_samples": 78664,
+      "local_loss": null,
+      "local_accuracy": null,
+      "epsilon_spent": 2.105044685727373
+    },
+    {
+      "client_id": "bank_C",
+      "round": 19,
+      "n_samples": 103192,
+      "local_loss": null,
+      "local_accuracy": null,
+      "epsilon_spent": 2.105044685727373
+    },
+    {
+      "client_id": "bank_A",
+      "round": 20,
+      "n_samples": 423,
+      "local_loss": null,
+      "local_accuracy": null,
+      "epsilon_spent": 2.1657156590294435
+    },
+    {
+      "client_id": "bank_B",
+      "round": 20,
+      "n_samples": 78664,
+      "local_loss": null,
+      "local_accuracy": null,
+      "epsilon_spent": 2.1657156590294435
+    },
+    {
+      "client_id": "bank_C",
+      "round": 20,
+      "n_samples": 103192,
+      "local_loss": null,
+      "local_accuracy": null,
+      "epsilon_spent": 2.1657156590294435
+    }
+  ]
+}

@@ -17,6 +17,7 @@ import base64
 import datetime
 import io
 import logging
+import os
 import threading
 import time
 from contextlib import asynccontextmanager
@@ -391,8 +392,6 @@ def start_session(req: SessionStartRequest, db: Session = Depends(get_db)) -> di
     """Start a new federated learning session."""
     with APP_STATE._agg_lock:
         num_rounds = req.num_rounds or FL_CONFIG.num_rounds
-        if FL_CONFIG.strategy == "prototype" and num_rounds != 1:
-            raise HTTPException(422, "The prototype classifier uses exactly one round")
         if APP_STATE.is_training_active():
             raise HTTPException(409, "Session already running")
         session = FLSession(name=req.name, status="running", total_rounds=num_rounds)
@@ -628,6 +627,8 @@ def get_summary(db: Session = Depends(get_db)) -> dict:
         "session_id": APP_STATE.session_id,
         "session_name": APP_STATE.session_name,
         "strategy": FL_CONFIG.strategy,
+        "dataset": os.getenv("TRUSTFED_DEMO_SOURCE", "Configured dataset"),
+        "isolated_demo": bool(os.getenv("TRUSTFED_DEMO_SOURCE")),
         "status": status,
         "current_round": APP_STATE.current_round,
         "total_rounds": APP_STATE.total_rounds,

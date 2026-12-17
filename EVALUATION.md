@@ -1,5 +1,11 @@
 # TrustFed 2.0 evaluation
 
+## Isolated 20-round run
+
+The default demo completed all 60 updates from three Docker workers using the ULB data. On 56,961 held-out transactions the final model had 54 true positives, 5 false positives, 21 false negatives and 56,881 true negatives. Precision was 91.53%, recall 72.00%, F1 80.60% and ROC AUC 96.73%. The maximum estimated bank ε increased from 0.4234 to 2.1657 at δ = 0.00001. The alert counts matched the previous live example. More rounds did not improve that result.
+
+[View the submitted budgets, round validation metrics and final test results](artifacts/creditcard/isolated_20.json). Paths to temporary checkpoints were omitted. The historical neural and single-release baselines below used a different training protocol.
+
 ## Recommendation
 
 For the public credit-card demonstration use the one-round prototype. It caught 54 of 75 fraud cases in a live run with three simulated banks. Five legitimate transactions were flagged and 21 frauds were missed. Treat the system as a research prototype. Neither automated blocking nor deployment with confidential bank data is supported by this evaluation.
@@ -34,7 +40,7 @@ Reported epsilon is the largest individual bank estimate for one run at δ = 0.0
 
 ## Verification
 
-Python 3.12, CPU PyTorch 2.7.1 and Opacus 1.5.4 were used. All 36 tests passed, including budget persistence, rejection before training, clipping, empty Poisson batches, FedProx, time ordering, malformed updates, dropout, threshold isolation and checkpoint explanations. The live tests launched separate bank processes and checked the dashboard telemetry, JSON and CSV reports and saved checkpoints. The local explanation command was run on the first public CSV transaction. No browser rendering or multi-host deployment test was performed.
+Python 3.12, CPU PyTorch 2.7.1 and Opacus 1.5.4 were used. All 39 tests passed, including live container isolation checks. Other checks covered budget persistence, rejection before training, clipping, empty Poisson batches, FedProx, time ordering, malformed updates, dropout, threshold isolation and checkpoint explanations. The live tests launched separate bank processes and checked the dashboard telemetry, JSON and CSV reports and saved checkpoints. The local explanation command was run on the first public CSV transaction. No browser rendering or multi-host deployment test was performed.
 
 ## Reproduce
 

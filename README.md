@@ -2,32 +2,53 @@
 
 TrustFed simulates three financial institutions training a fraud detector with FastAPI, PyTorch, Opacus and SQLite. The simulator uses public or synthetic data. Keep it on loopback and use a single orchestrator worker.
 
-## Run the demo
+## Run 20 isolated rounds on real transactions
 
-Use Python 3.12 in a fresh environment. From the directory containing this README, run the following commands.
+Install **Docker Desktop** and start it in Linux container mode. Linux users can use Docker Engine. Verify that `docker info` works under your account. Use a fresh Python 3.12 environment. The launcher stops if Docker is unavailable.
 
-```bash
-python -m venv .venv
-source .venv/bin/activate
-python -m pip install torch==2.7.1 --index-url https://download.pytorch.org/whl/cpu
-python -m pip install -e .
-python -m trustfed.demo --prototype --creditcard
+### Windows PowerShell
+
+From the project root, run
+
+```powershell
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install torch==2.7.1 --index-url https://download.pytorch.org/whl/cpu
+.\.venv\Scripts\python.exe -m pip install -e .
+.\.venv\Scripts\python.exe -m trustfed.demo
 ```
 
-On Windows PowerShell activate with `.\.venv\Scripts\Activate.ps1`. On macOS, install torch from the default PyPI index.
+### Linux and macOS
+
+```bash
+python3.12 -m venv .venv
+source .venv/bin/activate
+python -m pip install -e .
+python -m trustfed.demo
+```
 
 Open **http://127.0.0.1:8080** when the monitor starts. The first run downloads the [public ULB credit-card dataset](https://storage.googleapis.com/download.tensorflow.org/data/creditcard.csv) to `data/creditcard.csv` and verifies its SHA-256. The raw data is excluded from the project. If the download is unavailable, omit `--creditcard` to generate synthetic data. The dashboard uses Chart.js from a CDN. Tables and metrics work without the charts.
 
-The launcher starts the server, dashboard and three Python clients. It validates the completed session and writes JSON, CSV, SQLite databases and model checkpoints to a new `demo-*` directory. Press Ctrl+C to stop. Use `--check` to exit automatically, or `--web-port 8081` to use another port.
+The launcher starts the server, dashboard and a trusted relay and three network-disabled Docker workers. It validates the completed session and writes JSON, CSV, SQLite databases and model checkpoints to a new `demo-*` directory. Press Ctrl+C to stop. Use `--check` to exit automatically, or `--web-port 8081` to use another port.
 
 | Command | Experiment |
 |---|---|
-| `python -m trustfed.demo --prototype --creditcard --check` | Public data, one Gaussian release per bank |
-| `python -m trustfed.demo --check` | Two rounds of neural DP-SGD on synthetic data |
-| `python -m trustfed.demo --rounds 5` | Five neural rounds with live monitoring |
+| `python -m trustfed.demo` | Default 20-round prototype on real credit-card data |
+| `python -m trustfed.demo --prototype --creditcard --rounds 50` | Explicitly request 50 prototype rounds |
+| `python -m trustfed.demo --synthetic --check` | Synthetic smoke test with the same isolation |
 | `python -m pytest -q` | Unit and integration tests |
 
-The one-round linear model performed best among the private models tested on the public dataset. **Read [EVALUATION.md](EVALUATION.md) before interpreting the results.** Performance on the synthetic task was much lower.
+The first run pulls the Python 3.12 slim image. The real-data path fails on a missing download or invalid checksum. Synthetic data requires an explicit flag. The dataset is real, and the three banks are simulated. Read [EVALUATION.md](EVALUATION.md) before interpreting the results.
+
+### Optional neural DP-SGD
+
+Build the separate CPU worker image from the repository root. The default prototype needs no custom image. The neural demo may require several GB of Docker memory and can take substantially longer.
+
+```bash
+docker build -f Dockerfile.bank -t trustfed-neural:local .
+python -m trustfed.demo --neural --rounds 4
+```
+
+Use `FL_PROX_MU` for a proximal term in neural training. The launcher checks projected spend before starting the session. An excessive round count can exceed the neural privacy cap. Reduce the number of rounds if the cap would be exceeded.
 
 ### Explain one transaction locally
 
@@ -39,43 +60,18 @@ python -m trustfed.explain artifacts/creditcard/example.pt data/creditcard.csv -
 
 The result contains a ranking score, the validation-selected threshold, the alert decision and signed feature contributions to the logit. Integrated gradients use a zero reference in transformed feature space. The score is uncalibrated. PCA features such as V3 have no verified business interpretation. Use only trusted checkpoints created by this version.
 
-## Run separate processes
+## Local isolation
 
-The launcher is the easiest way to reproduce an experiment. For manual sessions, use identical configuration across processes, a persistent ledger for each bank and a private random `FL_API_SECRET`. Start the server first so the synthetic dataset is ready before the clients load it. Use a separate terminal for each process.
+The host splits the verified dataset, reserves privacy budgets, runs the server and dashboard, and starts the relay. Each bank is a separate non-root Linux container with a read-only image, private temporary storage, dropped capabilities, no host mounts, no Docker socket, and no network beyond private loopback. No worker receives the server key. The host sends only that bank’s training rows and the current global model through a dedicated pipe. Workers return fixed-length numeric vectors. The relay assigns identities, sizes and budgets and rejects non-finite values. Use the demo launcher instead of the former separate client commands.
 
-```bash
-python -m trustfed.server.run_server
-python -m trustfed.client.run_client --client-id bank_A --client-idx 0
-python -m trustfed.client.run_client --client-id bank_B --client-idx 1
-python -m trustfed.client.run_client --client-id bank_C --client-idx 2
-python -m dashboard.monitor --web
-```
+The trusted host, Docker administrators and anyone who can control the host account can access the original CSV. The isolation boundary is between worker processes. Different people sharing a host administrator account are outside that boundary. Workers can still learn information from the shared model. This setup does not provide secure aggregation or protection against a malicious host.
 
-After registration, submit the following request in Bash with the same secret set. Omit the round count to use the configured default.
+To run the live isolation test, set `TRUSTFED_DOCKER_TEST=1` in the shell environment and run `python -m pytest tests/test_isolation.py`. It creates three workers, checks private temporary files and a host marker, and verifies a loopback listener in bank A cannot be reached by banks B or C.
 
-```bash
-curl -f -X POST http://127.0.0.1:8000/session/start -H "X-API-Key: $FL_API_SECRET" -H "Content-Type: application/json" -d '{"name":"three-banks"}'
-```
+## Privacy and rounds
 
-| Environment variable | Default | Purpose |
-|---|---|---|
-| FL_STRATEGY | sgd | Use prototype for a single round of linear aggregation |
-| FL_NUM_CLIENTS / FL_NUM_ROUNDS | 3 / 10 | Expected banks and neural rounds |
-| FL_LOCAL_EPOCHS / FL_BATCH_SIZE | 1 / 64 | Neural training workload |
-| FL_PROX_MU | 0 | Positive values add FedProx after gradient privatization |
-| FL_POS_WEIGHT | 7 | Fixed positive-class weight for neural training |
-| DP_NOISE_MULTIPLIER / DP_MAX_GRAD_NORM | 2 / 1 | Gaussian noise multiplier and neural gradient bound |
-| DP_DELTA / DP_MAX_EPSILON | 0.00001 / 10 | Per-shard accounting settings |
-| DP_LEDGER | privacy.sqlite | Persistent, transactional accountant state by shard index |
-| DATA_DATASET_PATH | data/transactions.parquet | Numeric CSV or Parquet with 30 features and binary Class |
-| FL_ROUND_TIMEOUT | 120 | Seconds until quorum aggregation or session failure |
+The prototype computes a sum of unit-normalized fraud vectors in each container. On each round the bank adds fresh Gaussian noise, scales by ten divided by its fixed shard size and blends the estimate into the last global model with weight 1 divided by the round number. FedAvg combines these updates. For R rounds the per-release noise standard deviation is `DP_NOISE_MULTIPLIER × sqrt(R)`. This keeps the final Gaussian privacy cost and expected final noise variance comparable to one release. Additional rounds provide intermediate estimates. They do not imply higher accuracy.
 
-A missing Parquet file triggers synthetic generation. An existing file takes precedence over generator settings. Keep fixed shard assignments and preserve the ledger when restarting clients. The server stores checkpoints by session. Server restarts require a new session. Version 1 BatchNorm checkpoints, the previous update format and Laplace training are unsupported. Start with a fresh session database for version 2. Retain historical privacy records separately.
+The relay stores a separate SQLite ledger for each bank. The default budget is ε = 10 at δ = 0.00001. The live dashboard reports the highest submitted cumulative epsilon. A reservation may exceed the last submitted value if an update fails. Each demo is a fresh experiment on public data. Repeated experiments on private records would require accounting across runs.
 
-## Privacy scope
-
-* Neural training uses LayerNorm and Opacus per-example clipping with Poisson batches. Each client reserves all steps for the upcoming round in a SQLite transaction before training. A failed upload still costs the reservation. Live training refuses a projected overspend.
-* The prototype sums unit-normalized positive transaction vectors, adds Gaussian noise of standard deviation σ and scales by ten divided by the public shard size. FedAvg combines these into one linear ranking model. Under add/remove adjacency the sum has sensitivity at most one for a fixed public slot layout with zeros for absent records.
-* The RDP accountant composes mechanisms for each shard at a fixed delta. The dashboard reports the maximum last submitted cumulative epsilon across participating banks. Its total can lag a local reservation if an upload fails. Version 2 client logs store cumulative totals in the existing epsilon_spent column.
-* The simulator reads a common dataset and exposes shard statistics. Partitioning depends on labels. The accounting assumes fixed disjoint shards, public sizes and public evaluation data. It covers training mechanisms only. It does not establish end-to-end privacy for the simulator. Publicly seeded benchmark noise is for reproducibility only. Each isolated demo uses a fresh ledger for public data.
-* Production deployment would require independent data custody, protected validation and metadata, authenticated bank identities, encrypted transport, secure aggregation, hardened randomness and an independent privacy review. Never use this demo with confidential banking records.
+The estimates assume fixed disjoint shards, public evaluation data and sizes, and add/remove adjacency with public slots. The simulator partitions by label and displays shard statistics. End-to-end privacy for the full system has not been established. Use only the public or synthetic demonstration data. Benchmark modules are trusted, in-process research simulations with seeded randomness and no isolation.

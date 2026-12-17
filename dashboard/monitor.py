@@ -395,7 +395,7 @@ WEB_HTML = """<!DOCTYPE html>
       document.getElementById('eps-fill').style.width = `${epsPct.toFixed(1)}%`;
 
       document.getElementById('session-meta').textContent =
-        `Session ID: ${s.session_id ?? 'None'} (${s.session_name ?? 'default'}) · Active: [${(s.active_client_ids || []).join(', ')}] · Dropped: [${(s.dropped_client_ids || []).join(', ')}] · Latest Checkpoint: ${s.latest_checkpoint || 'none'}`;
+        `${s.dataset || 'Dataset'} · ${s.strategy || ''} · ${s.isolated_demo ? 'Isolated Docker clients · ' : ''}Session ID: ${s.session_id ?? 'None'} (${s.session_name ?? 'default'}) · Active: [${(s.active_client_ids || []).join(', ')}] · Dropped: [${(s.dropped_client_ids || []).join(', ')}] · Latest Checkpoint: ${s.latest_checkpoint || 'none'}`;
 
       document.getElementById('rounds-body').innerHTML = rounds.slice().reverse().slice(0, 20).map(r => `
         <tr>

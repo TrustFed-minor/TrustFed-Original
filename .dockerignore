@@ -1,0 +1,15 @@
+**
+!Dockerfile.bank
+!trustfed/
+trustfed/**
+!trustfed/__init__.py
+!trustfed/config.py
+!trustfed/training.py
+!trustfed/models/
+!trustfed/models/*.py
+!trustfed/privacy/
+!trustfed/privacy/*.py
+!trustfed/client/
+!trustfed/client/__init__.py
+!trustfed/client/worker.py
+**/__pycache__/

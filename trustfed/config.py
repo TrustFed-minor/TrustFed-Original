@@ -22,7 +22,7 @@ class FLConfig:
     strategy: str = os.environ.get("FL_STRATEGY", "sgd")
 
     # Number of federated rounds
-    num_rounds: int = int(os.environ.get("FL_NUM_ROUNDS", 10))
+    num_rounds: int = int(os.environ.get("FL_NUM_ROUNDS", 20))
 
     prox_mu: float = float(os.environ.get("FL_PROX_MU", 0))
     positive_weight: float = float(os.environ.get("FL_POS_WEIGHT", 7))
@@ -155,8 +155,6 @@ class ServerConfig:
 FL_CONFIG = FLConfig()
 if FL_CONFIG.strategy not in ("sgd", "prototype"):
     raise ValueError("FL_STRATEGY must be sgd or prototype")
-if FL_CONFIG.strategy == "prototype":
-    FL_CONFIG.num_rounds = 1
 DP_CONFIG = DPConfig()
 MODEL_CONFIG = ModelConfig()
 DATA_CONFIG = DataConfig()
