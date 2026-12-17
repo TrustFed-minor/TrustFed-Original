@@ -1,32 +1,5 @@
-"""
-Baseline comparison & privacy-utility benchmarking for TrustFed.
+"""Reproducible research benchmarks. Noise is seeded and caps disabled here only."""
 
-Evaluates and compares side-by-side on the held-out global test set:
-  1. Centralised Training (pooled data upper bound, no federation, no DP).
-  2. Standard Federated Learning (FedAvg, no DP).
-  3. TrustFed (FedAvg + Local DP) across multiple noise multipliers (σ)
-     at fixed δ = 1e-5:
-       - Low noise / higher ε   (σ = 0.6)
-       - Moderate privacy       (σ = 1.1)
-       - Strong privacy / low ε (σ = 2.0)
-
-Privacy accounting matches ``trustfed.privacy.dp_engine.DPEngine`` exactly:
-per-round ε is computed from the analytic Gaussian mechanism composition
-bound over ``T = num_steps`` local steps and sequentially composed across
-federated rounds.
-
-Artifacts written to ``artifacts/benchmarks/``:
-  - baseline_comparison.json
-  - baseline_comparison.csv
-  - round_metrics.csv
-  - accuracy_f1_rounds.png
-  - privacy_utility_tradeoff.png
-
-Usage
------
-    python -m trustfed.benchmarks.compare_baselines
-    python -m trustfed.benchmarks.compare_baselines --rounds 10 --num-clients 3
-"""
 from __future__ import annotations
 
 import argparse
@@ -40,22 +13,15 @@ from typing import Optional
 
 import numpy as np
 import torch
-import torch.nn as nn
-from sklearn.metrics import (
-    accuracy_score,
-    f1_score,
-    precision_score,
-    recall_score,
-    roc_auc_score,
-)
-from torch.optim import Adam
 from torch.utils.data import ConcatDataset, DataLoader
 
-from trustfed.config import DATA_CONFIG, DP_CONFIG, FL_CONFIG, DPConfig
-from trustfed.data.partitioner import FederatedDataPartitioner, TransactionDataset
-from trustfed.models.fraud_net import FraudNet, build_model
+from trustfed.config import DATA_CONFIG, DP_CONFIG, FL_CONFIG, DataConfig, DPConfig
+from trustfed.data.partitioner import FederatedDataPartitioner
+from trustfed.evaluation import evaluate
+from trustfed.models.fraud_net import build_model
 from trustfed.privacy.dp_engine import DPEngine
 from trustfed.server.aggregator import FedAvgAggregator
+from trustfed.training import train_local
 
 logger = logging.getLogger(__name__)
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -67,53 +33,16 @@ ARTIFACTS_DIR = Path("artifacts/benchmarks")
 # Reproducibility & evaluation
 # ---------------------------------------------------------------------------
 
+
 def _set_seed(seed: int) -> None:
     np.random.seed(seed)
     torch.manual_seed(seed)
 
 
-def evaluate(model: FraudNet, dataset: TransactionDataset) -> dict[str, float]:
-    """Compute Loss, Accuracy, Precision, Recall, F1, and ROC-AUC on ``dataset``."""
-    model.eval()
-    all_logits: list[float] = []
-    all_labels: list[int] = []
-    with torch.no_grad():
-        for start in range(0, len(dataset), 512):
-            X = dataset.X[start : start + 512]
-            y = dataset.y[start : start + 512]
-            logits = model(X)
-            all_logits.extend(logits.tolist())
-            all_labels.extend(y.int().tolist())
-
-    logits_t = torch.tensor(all_logits)
-    labels_np = np.array(all_labels)
-    loss = nn.functional.binary_cross_entropy_with_logits(
-        logits_t, torch.tensor(labels_np, dtype=torch.float32)
-    ).item()
-    probs = torch.sigmoid(logits_t).numpy()
-    preds = (probs >= 0.5).astype(int)
-
-    metrics = {
-        "loss": round(loss, 6),
-        "accuracy": round(accuracy_score(labels_np, preds), 6),
-        "precision": round(precision_score(labels_np, preds, zero_division=0), 6),
-        "recall": round(recall_score(labels_np, preds, zero_division=0), 6),
-        "f1": round(f1_score(labels_np, preds, zero_division=0), 6),
-    }
-    try:
-        metrics["auc_roc"] = round(roc_auc_score(labels_np, probs), 6)
-    except Exception:
-        metrics["auc_roc"] = 0.0
-    return metrics
-
-
-# ---------------------------------------------------------------------------
-# 1. Centralised baseline
-# ---------------------------------------------------------------------------
-
 def run_centralised(
     partitioner: FederatedDataPartitioner,
     num_epochs: int = 10,
+    local_epochs: int = 1,
     num_clients: Optional[int] = None,
     seed: int = DATA_CONFIG.seed,
 ) -> dict:
@@ -122,55 +51,19 @@ def run_centralised(
     n_clients = num_clients or partitioner.num_clients
     logger.info("=== Centralised Baseline (pooled %d shards) ===", n_clients)
 
-    all_train_datasets: list[TransactionDataset] = []
-    total_neg = 0
-    total_pos = 0
-    for cid in range(n_clients):
-        train_ds, _ = partitioner.get_client_datasets(cid)
-        all_train_datasets.append(train_ds)
-        counts = train_ds.class_counts()
-        total_neg += counts.get(0, 0)
-        total_pos += counts.get(1, 0)
-
-    combined = ConcatDataset(all_train_datasets)
-    drop_last = len(combined) > FL_CONFIG.batch_size and (len(combined) % FL_CONFIG.batch_size == 1)
-    loader = DataLoader(combined, batch_size=FL_CONFIG.batch_size, shuffle=True, drop_last=drop_last)
-
+    combined = ConcatDataset([partitioner.get_client_datasets(i)[0] for i in range(n_clients)])
+    loader = DataLoader(combined, batch_size=FL_CONFIG.batch_size, shuffle=True)
     model = build_model()
-    pos_weight = torch.tensor(
-        min(12.0, max(1.0, (max(total_neg, 1) / max(total_pos, 1)) ** 0.5)),
-        dtype=torch.float32,
-    )
-    criterion = nn.BCEWithLogitsLoss(pos_weight=pos_weight)
-    optimizer = Adam(model.parameters(), lr=FL_CONFIG.learning_rate)
-    test_ds = partitioner.get_global_test_dataset()
-
-    epoch_history: list[dict] = []
+    epoch_history = []
     t0 = time.time()
     for epoch in range(1, num_epochs + 1):
-        ep_start = time.time()
-        model.train()
-        for X_batch, y_batch in loader:
-            if X_batch.size(0) < 2:
-                continue
-            optimizer.zero_grad()
-            loss = criterion(model(X_batch), y_batch)
-            loss.backward()
-            optimizer.step()
-
-        metrics = evaluate(model, test_ds)
-        metrics["round"] = epoch
-        metrics["cumulative_epsilon"] = 0.0
-        metrics["round_time_s"] = round(time.time() - ep_start, 3)
+        start = time.time()
+        train_local(model, loader, local_epochs)
+        metrics = evaluate(model, partitioner.validation)
+        metrics.update(round=epoch, cumulative_epsilon=0.0, round_time_s=time.time() - start)
         epoch_history.append(metrics)
-        logger.info(
-            "  Epoch %2d/%d — loss=%.4f acc=%.4f f1=%.4f auc=%.4f",
-            epoch, num_epochs, metrics["loss"], metrics["accuracy"],
-            metrics["f1"], metrics["auc_roc"],
-        )
-
     duration = time.time() - t0
-    final = epoch_history[-1].copy()
+    final = metrics | evaluate(model, partitioner.get_global_test_dataset(), metrics["threshold"])
     final["label"] = "Centralised (Pooled)"
     final["training_time_s"] = round(duration, 2)
     final["privacy"] = "none"
@@ -184,23 +77,19 @@ def run_centralised(
 # 2. Federated Learning (with optional Local DP)
 # ---------------------------------------------------------------------------
 
+
 def run_federated(
     partitioner: FederatedDataPartitioner,
     num_rounds: int = FL_CONFIG.num_rounds,
     local_epochs: int = FL_CONFIG.local_epochs,
     num_clients: Optional[int] = None,
     with_dp: bool = False,
+    mu: float = 0.0,
     noise_multiplier: float = DP_CONFIG.noise_multiplier,
     label: Optional[str] = None,
     seed: int = DATA_CONFIG.seed,
 ) -> dict:
-    """
-    Simulate federated training locally across non-IID client shards.
-
-    When ``with_dp=True``, applies per-step gradient clipping + calibrated
-    Gaussian noise locally at each bank node and tracks cumulative ε via
-    ``DPEngine.compute_round_epsilon`` + sequential composition.
-    """
+    """Simulate local training with a separate RDP history per bank."""
     _set_seed(seed)
     n_clients = num_clients or partitioner.num_clients
     run_label = label or (f"TrustFed (FL+DP, σ={noise_multiplier})" if with_dp else "FL (FedAvg, no DP)")
@@ -216,7 +105,6 @@ def run_federated(
 
     aggregator = FedAvgAggregator()
     dp_engines = [DPEngine(dp_cfg) for _ in range(n_clients)] if with_dp else None
-    test_ds = partitioner.get_global_test_dataset()
 
     client_data = []
     for cid in range(n_clients):
@@ -247,62 +135,50 @@ def run_federated(
             local_model = build_model()
             local_model.load_state_dict(sd)
 
-            pos_weight = train_ds.pos_weight()
-            criterion = nn.BCEWithLogitsLoss(pos_weight=pos_weight)
-            optimizer = Adam(local_model.parameters(), lr=FL_CONFIG.learning_rate)
+            engine = dp_engines[cid] if with_dp else None
+            train_local(local_model, loader, local_epochs, engine, mu)
+            if engine:
+                round_epsilons.append(engine.total)
 
-            num_steps = 0
-            local_model.train()
-            for _ in range(local_epochs):
-                for X_batch, y_batch in loader:
-                    if X_batch.size(0) < 2:
-                        continue
-                    optimizer.zero_grad()
-                    loss = criterion(local_model(X_batch), y_batch)
-                    loss.backward()
-
-                    if with_dp and dp_engines:
-                        dp_engines[cid].clip_gradients(local_model)
-                        dp_engines[cid].add_noise(local_model, batch_size=len(X_batch))
-
-                    optimizer.step()
-                    num_steps += 1
-
-            if with_dp and dp_engines:
-                eps_round = dp_engines[cid].compute_round_epsilon(
-                    dataset_size=len(train_ds),
-                    batch_size=FL_CONFIG.batch_size,
-                    num_steps=num_steps,
-                )
-                dp_engines[cid].record_round(eps_round)
-                round_epsilons.append(eps_round)
-
-            client_updates.append({
-                "state_dict": local_model.state_dict(),
-                "n_samples": len(train_ds),
-                "client_id": f"bank_{chr(65 + cid)}",
-            })
+            client_updates.append(
+                {
+                    "state_dict": local_model.state_dict(),
+                    "n_samples": len(train_ds),
+                    "client_id": f"bank_{chr(65 + cid)}",
+                }
+            )
 
         aggregator.aggregate(client_updates)
         if with_dp and round_epsilons:
-            total_eps += float(np.mean(round_epsilons))
+            total_eps = max(round_epsilons)
 
-        metrics = evaluate(aggregator.global_model, test_ds)
+        metrics = evaluate(aggregator.global_model, partitioner.validation)
+        metrics["epsilon_by_bank"] = dict(enumerate(round_epsilons))
         metrics["round"] = rnd
         metrics["cumulative_epsilon"] = round(total_eps, 6)
         metrics["round_time_s"] = round(time.time() - rnd_start, 3)
         round_metrics.append(metrics)
         logger.info(
-            "  Round %2d/%d — loss=%.4f acc=%.4f f1=%.4f auc=%.4f ε=%.4f (%.2fs)",
-            rnd, num_rounds, metrics["loss"], metrics["accuracy"],
-            metrics["f1"], metrics["auc_roc"], total_eps, metrics["round_time_s"],
+            "  Round %2d/%d — loss=%.4f acc=%.4f f1=%.4f auc=%s ε=%.4f (%.2fs)",
+            rnd,
+            num_rounds,
+            metrics["loss"],
+            metrics["accuracy"],
+            metrics["f1"],
+            metrics["auc_roc"],
+            total_eps,
+            metrics["round_time_s"],
         )
 
     duration = time.time() - t0
-    final = round_metrics[-1].copy()
+    final = metrics | evaluate(
+        aggregator.global_model, partitioner.get_global_test_dataset(), metrics["threshold"]
+    )
+    final["exceeds_live_cap"] = total_eps > DP_CONFIG.max_epsilon
+    final["prox_mu"] = mu
     final["label"] = run_label
     final["training_time_s"] = round(duration, 2)
-    final["privacy"] = f"Local DP ({DP_CONFIG.mechanism}, σ={noise_multiplier})" if with_dp else "none"
+    final["privacy"] = f"DP-SGD ({DP_CONFIG.mechanism}, σ={noise_multiplier})" if with_dp else "none"
     final["noise_multiplier"] = noise_multiplier if with_dp else 0.0
     final["delta"] = DP_CONFIG.delta if with_dp else 0.0
     final["all_rounds"] = round_metrics
@@ -313,48 +189,110 @@ def run_federated(
 # Artifact export (CSV + Matplotlib plots)
 # ---------------------------------------------------------------------------
 
+
 def export_csv_reports(results: dict, out_dir: Path) -> None:
     """Export baseline_comparison.csv and round_metrics.csv to ``out_dir``."""
     summary_path = out_dir / "baseline_comparison.csv"
     with summary_path.open("w", newline="", encoding="utf-8") as f:
-        writer = csv.writer(f)
-        writer.writerow([
-            "key", "method", "privacy", "noise_multiplier", "delta",
-            "loss", "accuracy", "precision", "recall", "f1", "auc_roc",
-            "cumulative_epsilon", "training_time_s",
-        ])
+        writer = csv.writer(f, lineterminator="\n")
+        writer.writerow(
+            [
+                "key",
+                "method",
+                "privacy",
+                "noise_multiplier",
+                "delta",
+                "loss",
+                "accuracy",
+                "precision",
+                "recall",
+                "f1",
+                "auc_roc",
+                "cumulative_epsilon",
+                "training_time_s",
+                "average_precision",
+                "mcc",
+                "fpr",
+                "threshold",
+                "tp",
+                "fp",
+                "tn",
+                "fn",
+            ]
+        )
         for key, r in results.items():
             if key == "metadata":
                 continue
-            writer.writerow([
-                key, r["label"], r["privacy"], r["noise_multiplier"], r["delta"],
-                r["loss"], r["accuracy"], r["precision"], r["recall"],
-                r["f1"], r["auc_roc"], r.get("cumulative_epsilon", 0.0),
-                r["training_time_s"],
-            ])
+            writer.writerow(
+                [
+                    key,
+                    r["label"],
+                    r["privacy"],
+                    r["noise_multiplier"],
+                    r["delta"],
+                    r["loss"],
+                    r["accuracy"],
+                    r["precision"],
+                    r["recall"],
+                    r["f1"],
+                    r["auc_roc"],
+                    r.get("cumulative_epsilon", 0.0),
+                    r["training_time_s"],
+                    r["average_precision"],
+                    r["mcc"],
+                    r["fpr"],
+                    r["threshold"],
+                    r["tp"],
+                    r["fp"],
+                    r["tn"],
+                    r["fn"],
+                ]
+            )
 
     rounds_path = out_dir / "round_metrics.csv"
     with rounds_path.open("w", newline="", encoding="utf-8") as f:
-        writer = csv.writer(f)
-        writer.writerow([
-            "key", "method", "round", "loss", "accuracy", "precision",
-            "recall", "f1", "auc_roc", "cumulative_epsilon", "round_time_s",
-        ])
+        writer = csv.writer(f, lineterminator="\n")
+        writer.writerow(
+            [
+                "key",
+                "method",
+                "round",
+                "loss",
+                "accuracy",
+                "precision",
+                "recall",
+                "f1",
+                "auc_roc",
+                "cumulative_epsilon",
+                "round_time_s",
+            ]
+        )
         for key, r in results.items():
             if key == "metadata":
                 continue
             for rm in r.get("all_rounds", []):
-                writer.writerow([
-                    key, r["label"], rm["round"], rm["loss"], rm["accuracy"],
-                    rm["precision"], rm["recall"], rm["f1"], rm["auc_roc"],
-                    rm["cumulative_epsilon"], rm["round_time_s"],
-                ])
+                writer.writerow(
+                    [
+                        key,
+                        r["label"],
+                        rm["round"],
+                        rm["loss"],
+                        rm["accuracy"],
+                        rm["precision"],
+                        rm["recall"],
+                        rm["f1"],
+                        rm["auc_roc"],
+                        rm["cumulative_epsilon"],
+                        rm["round_time_s"],
+                    ]
+                )
 
 
 def generate_plots(results: dict, out_dir: Path) -> list[str]:
     """Generate publication-ready Matplotlib comparison figures."""
     try:
         import matplotlib
+
         matplotlib.use("Agg")
         import matplotlib.pyplot as plt
     except ImportError:
@@ -362,7 +300,9 @@ def generate_plots(results: dict, out_dir: Path) -> list[str]:
         return []
 
     saved_plots: list[str] = []
-    plt.style.use("seaborn-v0_8-darkgrid" if "seaborn-v0_8-darkgrid" in plt.style.available else "ggplot")
+    plt.style.use(
+        "seaborn-v0_8-darkgrid" if "seaborn-v0_8-darkgrid" in plt.style.available else "ggplot"
+    )
 
     # 1. Accuracy / F1 / Loss vs Rounds
     fig, axes = plt.subplots(1, 3, figsize=(16, 4.8))
@@ -378,9 +318,33 @@ def generate_plots(results: dict, out_dir: Path) -> list[str]:
         color = colors[idx % len(colors)]
         ls = "--" if key == "centralised" else "-"
 
-        axes[0].plot(xs, [m["loss"] for m in rounds_list], label=r["label"], color=color, linestyle=ls, marker="o", markersize=3)
-        axes[1].plot(xs, [m["accuracy"] for m in rounds_list], label=r["label"], color=color, linestyle=ls, marker="o", markersize=3)
-        axes[2].plot(xs, [m["f1"] for m in rounds_list], label=r["label"], color=color, linestyle=ls, marker="o", markersize=3)
+        axes[0].plot(
+            xs,
+            [m["loss"] for m in rounds_list],
+            label=r["label"],
+            color=color,
+            linestyle=ls,
+            marker="o",
+            markersize=3,
+        )
+        axes[1].plot(
+            xs,
+            [m["accuracy"] for m in rounds_list],
+            label=r["label"],
+            color=color,
+            linestyle=ls,
+            marker="o",
+            markersize=3,
+        )
+        axes[2].plot(
+            xs,
+            [m["f1"] for m in rounds_list],
+            label=r["label"],
+            color=color,
+            linestyle=ls,
+            marker="o",
+            markersize=3,
+        )
 
     axes[0].set_title("Global Test Loss vs. Rounds")
     axes[0].set_xlabel("Round / Epoch")
@@ -397,8 +361,15 @@ def generate_plots(results: dict, out_dir: Path) -> list[str]:
     axes[2].set_ylim(0, 1.05)
 
     handles, labels = axes[1].get_legend_handles_labels()
-    fig.legend(handles, labels, loc="upper center", ncol=min(len(labels), 3), bbox_to_anchor=(0.5, 1.08), frameon=True)
-    fig.suptitle("TrustFed Benchmark: Centralised vs. FedAvg vs. TrustFed (FL + Local DP)", y=1.14, fontsize=13, fontweight="bold")
+    fig.legend(
+        handles,
+        labels,
+        loc="upper center",
+        ncol=min(len(labels), 3),
+        bbox_to_anchor=(0.5, 1.08),
+        frameon=True,
+    )
+    fig.suptitle("Validation performance by communication round", y=1.14, fontsize=13, fontweight="bold")
     plt.tight_layout()
 
     p1 = out_dir / "accuracy_f1_rounds.png"
@@ -407,10 +378,7 @@ def generate_plots(results: dict, out_dir: Path) -> list[str]:
     saved_plots.append(str(p1))
 
     # 2. Privacy-Utility Trade-off Curve (DP regimes + FL no-DP reference)
-    dp_entries = [
-        results[k] for k in plot_keys
-        if results[k].get("noise_multiplier", 0.0) > 0
-    ]
+    dp_entries = [results[k] for k in plot_keys if results[k].get("noise_multiplier", 0.0) > 0]
     if dp_entries:
         dp_entries.sort(key=lambda x: x["cumulative_epsilon"])
         eps_vals = [e["cumulative_epsilon"] for e in dp_entries]
@@ -433,11 +401,25 @@ def generate_plots(results: dict, out_dir: Path) -> list[str]:
                 fontsize=8.5,
             )
 
-        if "fl_no_dp" in results:
-            ax.axhline(results["fl_no_dp"]["f1"], linestyle="--", color="#e03131", alpha=0.45, label="FL No-DP F1")
-            ax.axhline(results["fl_no_dp"]["auc_roc"], linestyle=":", color="#2b8a3e", alpha=0.45, label="FL No-DP AUC")
+        if "fl_no_dp" in results and results["fl_no_dp"]["auc_roc"] is not None:
+            ax.axhline(
+                results["fl_no_dp"]["f1"],
+                linestyle="--",
+                color="#e03131",
+                alpha=0.45,
+                label="FL No-DP F1",
+            )
+            ax.axhline(
+                results["fl_no_dp"]["auc_roc"],
+                linestyle=":",
+                color="#2b8a3e",
+                alpha=0.45,
+                label="FL No-DP AUC",
+            )
 
-        ax.set_title(f"Privacy–Utility Trade-off (Fixed δ={DP_CONFIG.delta:.0e})", fontsize=12, fontweight="bold")
+        ax.set_title(
+            f"Privacy–Utility Trade-off (Fixed δ={DP_CONFIG.delta:.0e})", fontsize=12, fontweight="bold"
+        )
         ax.set_xlabel("Cumulative Privacy Budget (ε) — Lower is Stronger Privacy")
         ax.set_ylabel("Evaluation Score")
         ax.set_ylim(0, 1.08)
@@ -456,6 +438,7 @@ def generate_plots(results: dict, out_dir: Path) -> list[str]:
 # Main entrypoint
 # ---------------------------------------------------------------------------
 
+
 def run_all_benchmarks(
     num_rounds: int = FL_CONFIG.num_rounds,
     local_epochs: int = FL_CONFIG.local_epochs,
@@ -465,6 +448,8 @@ def run_all_benchmarks(
     data_cfg: Optional[DataConfig] = None,
 ) -> dict:
     """Execute the full benchmark suite and write JSON, CSV, and PNG artifacts."""
+    if FL_CONFIG.strategy != "sgd":
+        raise ValueError("Use trustfed.benchmarks.prototype for FL_STRATEGY=prototype")
     out_dir.mkdir(parents=True, exist_ok=True)
     partitioner = FederatedDataPartitioner(cfg=data_cfg, num_clients=num_clients)
     client_summary = partitioner.client_data_summary()
@@ -474,25 +459,47 @@ def run_all_benchmarks(
             "num_clients": num_clients,
             "num_rounds": num_rounds,
             "local_epochs": local_epochs,
-            "dirichlet_alpha": DATA_CONFIG.dirichlet_alpha,
+            "dirichlet_alpha": partitioner.cfg.dirichlet_alpha,
+            "training_seed": seed,
+            "data_seed": partitioner.cfg.seed,
+            "dataset": Path(partitioner.cfg.dataset_path).name,
+            "test_rows": len(partitioner._test_df),
+            "batch_size": FL_CONFIG.batch_size,
+            "positive_weight": FL_CONFIG.positive_weight,
+            "live_cap": DP_CONFIG.max_epsilon,
+            "evaluation": "Validation F1 threshold. Final metrics on untouched test set.",
+            "split": "chronological" if "Time" in partitioner._df else "random",
             "delta": DP_CONFIG.delta,
             "max_grad_norm": DP_CONFIG.max_grad_norm,
-            "dp_accounting": "Per-round analytic Gaussian bound + sequential composition across rounds",
+            "dp_accounting": "Maximum bank Opacus RDP estimate. Seeded research simulation without cap enforcement.",
             "non_iid_partitions": client_summary,
         }
     }
 
     # 1. Centralised upper bound
     results["centralised"] = run_centralised(
-        partitioner, num_epochs=num_rounds, num_clients=num_clients, seed=seed
+        partitioner, num_epochs=num_rounds, local_epochs=local_epochs, num_clients=num_clients, seed=seed
     )
 
     # 2. Standard FL without DP
     results["fl_no_dp"] = run_federated(
-        partitioner, num_rounds=num_rounds, local_epochs=local_epochs,
-        num_clients=num_clients, with_dp=False, seed=seed,
+        partitioner,
+        num_rounds=num_rounds,
+        local_epochs=local_epochs,
+        num_clients=num_clients,
+        with_dp=False,
+        seed=seed,
     )
 
+    results["fedprox"] = run_federated(
+        partitioner,
+        num_rounds=num_rounds,
+        local_epochs=local_epochs,
+        num_clients=num_clients,
+        mu=0.1,
+        label="FedProx (μ=0.1, no DP)",
+        seed=seed,
+    )
     # 3. TrustFed (FL + Local DP) across 3 privacy regimes
     dp_regimes = [
         ("fl_dp_low_noise", 0.6, "TrustFed DP (Low Noise, σ=0.6)"),
@@ -501,9 +508,14 @@ def run_all_benchmarks(
     ]
     for key, sigma, lbl in dp_regimes:
         results[key] = run_federated(
-            partitioner, num_rounds=num_rounds, local_epochs=local_epochs,
-            num_clients=num_clients, with_dp=True, noise_multiplier=sigma,
-            label=lbl, seed=seed,
+            partitioner,
+            num_rounds=num_rounds,
+            local_epochs=local_epochs,
+            num_clients=num_clients,
+            with_dp=True,
+            noise_multiplier=sigma,
+            label=lbl,
+            seed=seed,
         )
 
     # Save structured artifacts
@@ -530,7 +542,7 @@ def run_all_benchmarks(
         print(
             f"{r['label']:<36} {r['loss']:>7.4f} {r['accuracy']:>7.4f} "
             f"{r['precision']:>7.4f} {r['recall']:>7.4f} {r['f1']:>7.4f} "
-            f"{r['auc_roc']:>7.4f} {r.get('cumulative_epsilon', 0.0):>8.4f} "
+            f"{(r['auc_roc'] if r['auc_roc'] is not None else float('nan')):>7.4f} {r.get('cumulative_epsilon', 0.0):>8.4f} "
             f"{r['training_time_s']:>8.2f}"
         )
     print("=" * 96)
@@ -540,11 +552,25 @@ def run_all_benchmarks(
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="TrustFed Baseline & Privacy-Utility Benchmark")
-    parser.add_argument("--rounds", type=int, default=FL_CONFIG.num_rounds, help="Number of FL rounds / centralised epochs")
-    parser.add_argument("--local-epochs", type=int, default=FL_CONFIG.local_epochs, help="Local epochs per round")
-    parser.add_argument("--num-clients", type=int, default=FL_CONFIG.num_clients, help="Number of non-IID bank shards")
+    parser.add_argument(
+        "--rounds",
+        type=int,
+        default=FL_CONFIG.num_rounds,
+        help="Number of FL rounds / centralised epochs",
+    )
+    parser.add_argument(
+        "--local-epochs", type=int, default=FL_CONFIG.local_epochs, help="Local epochs per round"
+    )
+    parser.add_argument(
+        "--num-clients", type=int, default=FL_CONFIG.num_clients, help="Number of non-IID bank shards"
+    )
     parser.add_argument("--seed", type=int, default=DATA_CONFIG.seed, help="Random seed")
-    parser.add_argument("--out-dir", type=str, default=str(ARTIFACTS_DIR), help="Output directory for JSON/CSV/PNG artifacts")
+    parser.add_argument(
+        "--out-dir",
+        type=str,
+        default=str(ARTIFACTS_DIR),
+        help="Output directory for JSON/CSV/PNG artifacts",
+    )
     return parser.parse_args()
 
 

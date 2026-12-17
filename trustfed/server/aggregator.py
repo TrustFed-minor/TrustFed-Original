@@ -4,9 +4,7 @@ and optional model checkpointing.
 """
 from __future__ import annotations
 
-import copy
 import logging
-import os
 from pathlib import Path
 from typing import Optional
 
@@ -41,10 +39,11 @@ class FedAvgAggregator:
         self,
         fl_cfg: Optional[FLConfig] = None,
         srv_cfg: Optional[ServerConfig] = None,
+        model: Optional[FraudNet] = None,
     ) -> None:
         self.fl_cfg = fl_cfg or FL_CONFIG
         self.srv_cfg = srv_cfg or SERVER_CONFIG
-        self._global_model: FraudNet = build_model()
+        self._global_model: FraudNet = model if model is not None else build_model()
         self._round: int = 0
 
         # Ensure checkpoint directory exists
@@ -185,7 +184,7 @@ class FedAvgAggregator:
 
     def load_checkpoint(self, path: str) -> dict:
         """Load a checkpoint and restore the global model."""
-        payload = torch.load(path, map_location="cpu", weights_only=False)
+        payload = torch.load(path, map_location="cpu", weights_only=True)
         self._global_model.load_state_dict(payload["state_dict"])
         self._round = payload["round"]
         logger.info("Checkpoint loaded from %s (round %d)", path, self._round)

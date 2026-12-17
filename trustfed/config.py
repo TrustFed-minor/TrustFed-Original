@@ -11,7 +11,6 @@ import os
 from dataclasses import dataclass, field
 from typing import Literal
 
-
 # ---------------------------------------------------------------------------
 # Federated Learning Hyperparameters
 # ---------------------------------------------------------------------------
@@ -20,11 +19,16 @@ from typing import Literal
 class FLConfig:
     """Global federated learning settings."""
 
+    strategy: str = os.environ.get("FL_STRATEGY", "sgd")
+
     # Number of federated rounds
     num_rounds: int = int(os.environ.get("FL_NUM_ROUNDS", 10))
 
+    prox_mu: float = float(os.environ.get("FL_PROX_MU", 0))
+    positive_weight: float = float(os.environ.get("FL_POS_WEIGHT", 7))
+
     # Local training epochs per round
-    local_epochs: int = int(os.environ.get("FL_LOCAL_EPOCHS", 3))
+    local_epochs: int = int(os.environ.get("FL_LOCAL_EPOCHS", 1))
 
     # Local batch size
     batch_size: int = int(os.environ.get("FL_BATCH_SIZE", 64))
@@ -54,7 +58,7 @@ class DPConfig:
     max_grad_norm: float = float(os.environ.get("DP_MAX_GRAD_NORM", 1.0))
 
     # Noise multiplier σ applied to the clipped gradient
-    noise_multiplier: float = float(os.environ.get("DP_NOISE_MULTIPLIER", 1.1))
+    noise_multiplier: float = float(os.environ.get("DP_NOISE_MULTIPLIER", 2.0))
 
     # Target delta (probability of privacy failure) for (ε, δ)-DP
     delta: float = float(os.environ.get("DP_DELTA", 1e-5))
@@ -62,7 +66,7 @@ class DPConfig:
     # Hard cap on cumulative privacy budget; training stops when exceeded
     max_epsilon: float = float(os.environ.get("DP_MAX_EPSILON", 10.0))
 
-    # Noise mechanism: "gaussian" or "laplace"
+    # Unsupported mechanisms are rejected by DPEngine.
     mechanism: Literal["gaussian", "laplace"] = os.environ.get(
         "DP_MECHANISM", "gaussian"
     )  # type: ignore[assignment]
@@ -81,11 +85,11 @@ class ModelConfig:
 
     # Hidden layer sizes
     hidden_dims: list[int] = field(
-        default_factory=lambda: [128, 64, 32]
+        default_factory=lambda: [] if FL_CONFIG.strategy == "prototype" else [32, 16]
     )
 
     # Dropout probability
-    dropout: float = float(os.environ.get("MODEL_DROPOUT", 0.3))
+    dropout: float = float(os.environ.get("MODEL_DROPOUT", 0.1))
 
     # Number of output classes (binary fraud classification)
     num_classes: int = 2
@@ -149,6 +153,10 @@ class ServerConfig:
 # ---------------------------------------------------------------------------
 
 FL_CONFIG = FLConfig()
+if FL_CONFIG.strategy not in ("sgd", "prototype"):
+    raise ValueError("FL_STRATEGY must be sgd or prototype")
+if FL_CONFIG.strategy == "prototype":
+    FL_CONFIG.num_rounds = 1
 DP_CONFIG = DPConfig()
 MODEL_CONFIG = ModelConfig()
 DATA_CONFIG = DataConfig()

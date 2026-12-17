@@ -1,14 +1,15 @@
 """
 FraudNet — PyTorch tabular classification model for fraud detection.
 
-Architecture: MLP with BatchNorm, Dropout, and a final sigmoid head
-(binary cross-entropy compatible) or softmax head.
+Architecture: MLP with LayerNorm and Dropout, or linear prototype.
+Both variants output a single raw logit.
 """
 from __future__ import annotations
 
+from typing import Optional
+
 import torch
 import torch.nn as nn
-from typing import Optional
 
 from trustfed.config import MODEL_CONFIG, ModelConfig
 
@@ -32,8 +33,8 @@ class FraudNet(nn.Module):
         for hidden_dim in cfg.hidden_dims:
             layers += [
                 nn.Linear(in_dim, hidden_dim),
-                nn.BatchNorm1d(hidden_dim),
-                nn.ReLU(inplace=True),
+                nn.LayerNorm(hidden_dim),
+                nn.ReLU(),
                 nn.Dropout(p=cfg.dropout),
             ]
             in_dim = hidden_dim

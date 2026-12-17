@@ -7,17 +7,17 @@ Dirichlet distribution to emulate realistic non-IID splits with class imbalance.
 """
 from __future__ import annotations
 
-import os
+from functools import cached_property
+from pathlib import Path
+from typing import Optional
+
 import numpy as np
 import pandas as pd
 import torch
-from torch.utils.data import Dataset, DataLoader, WeightedRandomSampler
-from typing import Optional
-from pathlib import Path
 from sklearn.preprocessing import StandardScaler
+from torch.utils.data import DataLoader, Dataset, WeightedRandomSampler
 
 from trustfed.config import DATA_CONFIG, FL_CONFIG, MODEL_CONFIG, DataConfig
-
 
 # ---------------------------------------------------------------------------
 # Synthetic dataset generator
@@ -142,6 +142,21 @@ def dirichlet_partition(
 # PyTorch Dataset
 # ---------------------------------------------------------------------------
 
+class TransactionTransform:
+    def __init__(self, columns):
+        self.columns = list(columns)
+
+    def transform(self, values):
+        x = values.copy()
+        if "Amount" in self.columns:
+            i = self.columns.index("Amount")
+            x[:, i] = (np.log1p(np.maximum(x[:, i], 0)) - 3.4) / 1.45
+        if "Time" in self.columns:
+            i = self.columns.index("Time")
+            x[:, i] = x[:, i] / 86400 - 1
+        return x.clip(-12, 12)
+
+
 class TransactionDataset(Dataset):
     """
     PyTorch Dataset wrapping a pandas DataFrame of transactions.
@@ -248,7 +263,9 @@ class FederatedDataPartitioner:
 
     def _setup(self) -> None:
         path = Path(self.cfg.dataset_path)
-        if path.exists():
+        if path.suffix.lower() == ".csv":
+            self._df = pd.read_csv(path)
+        elif path.exists():
             self._df = pd.read_parquet(path)
         else:
             self._df = generate_synthetic_transactions(
@@ -260,19 +277,28 @@ class FederatedDataPartitioner:
             path.parent.mkdir(parents=True, exist_ok=True)
             self._df.to_parquet(path, index=False)
 
-        # Train / test global split
+        if "Class" not in self._df or not self._df["Class"].isin([0, 1]).all():
+            raise ValueError("Expected binary Class labels")
+        if len(self._df.columns) != MODEL_CONFIG.input_dim + 1 or not np.isfinite(
+            self._df.to_numpy(dtype=float)
+        ).all():
+            raise ValueError("Expected finite numeric features matching MODEL_INPUT_DIM")
         n_test = int(len(self._df) * self.cfg.test_fraction)
-        rng = np.random.default_rng(self.cfg.seed)
-        test_idx = rng.choice(len(self._df), size=n_test, replace=False)
-        train_idx = np.setdiff1d(np.arange(len(self._df)), test_idx)
+        if not 0 < n_test < len(self._df) - 2 * self.num_clients:
+            raise ValueError("Need a test set and at least two rows per bank")
+        if "Time" in self._df:
+            ordered = self._df.sort_values("Time", kind="stable")
+            self._train_df, self._test_df = ordered.iloc[:-n_test], ordered.iloc[-n_test:]
+        else:
+            rng = np.random.default_rng(self.cfg.seed)
+            test_idx = rng.choice(len(self._df), size=n_test, replace=False)
+            train_idx = np.setdiff1d(np.arange(len(self._df)), test_idx)
+            self._train_df, self._test_df = self._df.iloc[train_idx], self._df.iloc[test_idx]
+        self._train_df = self._train_df.reset_index(drop=True)
+        self._test_df = self._test_df.reset_index(drop=True)
 
-        self._train_df = self._df.iloc[train_idx].reset_index(drop=True)
-        self._test_df = self._df.iloc[test_idx].reset_index(drop=True)
-
-        # Fit global scaler on training set (feature columns only)
-        feature_cols = [c for c in self._train_df.columns if c != "Class"]
-        self._global_scaler = StandardScaler()
-        self._global_scaler.fit(self._train_df[feature_cols].values)
+        # Fixed row-wise transform. No fitted statistics from private training rows.
+        self._global_scaler = TransactionTransform(self._df.drop(columns="Class").columns)
 
         # Dirichlet partition of training indices
         labels = self._train_df["Class"].values
@@ -281,6 +307,20 @@ class FederatedDataPartitioner:
             num_clients=self.num_clients,
             alpha=self.cfg.dirichlet_alpha,
             seed=self.cfg.seed,
+        )
+
+        for i, shard in enumerate(self._client_indices):
+            while len(shard) < 2:
+                j = max(range(self.num_clients), key=lambda k: len(self._client_indices[k]))
+                donor = self._client_indices[j]
+                shard = np.append(shard, donor[-1]).astype(int)
+                self._client_indices[i], self._client_indices[j] = shard, donor[:-1]
+
+    @cached_property
+    def validation(self):
+        parts = [self.get_client_datasets(i)[1] for i in range(self.num_clients)]
+        return torch.utils.data.TensorDataset(
+            torch.cat([part.X for part in parts]), torch.cat([part.y for part in parts])
         )
 
     # ------------------------------------------------------------------
@@ -303,7 +343,8 @@ class FederatedDataPartitioner:
 
         n_val = min(max(1, len(client_df) - 1), max(1, int(len(client_df) * 0.2)))
         rng = np.random.default_rng(self.cfg.seed + client_id)
-        val_idx = rng.choice(len(client_df), size=n_val, replace=False)
+        val_idx = (np.argsort(indices)[-n_val:] if "Time" in client_df
+                   else rng.choice(len(client_df), size=n_val, replace=False))
         train_idx = np.setdiff1d(np.arange(len(client_df)), val_idx)
 
         train_ds = TransactionDataset(
@@ -328,7 +369,7 @@ class FederatedDataPartitioner:
     ) -> DataLoader:
         """Wrap a TransactionDataset in a DataLoader."""
         sampler = dataset.weighted_sampler() if use_weighted_sampler else None
-        drop_last = len(dataset) > batch_size and (len(dataset) % batch_size == 1)
+        drop_last = False
         return DataLoader(
             dataset,
             batch_size=batch_size,

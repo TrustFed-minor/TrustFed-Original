@@ -17,35 +17,28 @@ import base64
 import datetime
 import io
 import logging
-import os
 import threading
 import time
 from contextlib import asynccontextmanager
-from typing import Any, Optional
+from dataclasses import replace
+from pathlib import Path
+from typing import Optional
 
 import torch
-import numpy as np
-from fastapi import Depends, FastAPI, Header, HTTPException, BackgroundTasks, Query
+from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, Response
-from pydantic import BaseModel
-from sklearn.metrics import (
-    accuracy_score,
-    f1_score,
-    precision_score,
-    recall_score,
-    roc_auc_score,
-)
+from fastapi.responses import Response
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from trustfed.config import FL_CONFIG, DP_CONFIG, SERVER_CONFIG
+from trustfed.config import DP_CONFIG, FL_CONFIG, SERVER_CONFIG
 from trustfed.data.partitioner import FederatedDataPartitioner
-from trustfed.models.fraud_net import FraudNet
+from trustfed.evaluation import evaluate
 from trustfed.server.aggregator import FedAvgAggregator
 from trustfed.server.database import (
+    Checkpoint,
     ClientNode,
     ClientUpdate,
-    Checkpoint,
     FLSession,
     RoundLog,
     get_db,
@@ -66,7 +59,9 @@ class AppState:
     def __init__(self) -> None:
         self.aggregator = FedAvgAggregator()
         self.partitioner = FederatedDataPartitioner()
-        self.global_test_ds = self.partitioner.get_global_test_dataset()
+        self.validation = self.partitioner.validation
+        self.shards = self.partitioner.client_data_summary()
+        self.failed = False
 
         self.session_id: Optional[int] = None
         self.session_name: str = "default"
@@ -80,9 +75,10 @@ class AppState:
         self._registered_clients: set[str] = set()
         self._dropped_clients: set[str] = set()
         self._lock = threading.Lock()
-        self._agg_lock = threading.Lock()
+        self._agg_lock = threading.RLock()
 
-        # Cumulative epsilon (across all clients, averaged)
+        self.bank_eps = {}
+        self.latest_metrics = {}
         self.cumulative_epsilon: float = 0.0
 
         # How many clients the session was started with (set at session start)
@@ -138,15 +134,15 @@ class AppState:
         with self._lock:
             total_known = len(self._registered_clients) + len(self._dropped_clients)
             responded = len(self._updates)
-        return self.aggregator.has_quorum(responded, total_known)
+        return self.aggregator.has_quorum(responded, max(FL_CONFIG.num_clients, total_known))
 
     def all_clients_responded(self) -> bool:
         """
-        True when at least min(2, FL_CONFIG.num_clients) clients are registered
+        True when at least FL_CONFIG.num_clients - len(self._dropped_clients) clients are registered
         and every active registered client has submitted an update this round.
         """
         with self._lock:
-            min_required = min(2, FL_CONFIG.num_clients)
+            min_required = FL_CONFIG.num_clients - len(self._dropped_clients)
             if len(self._registered_clients) < min_required:
                 return False
             return len(self._updates) >= len(self._registered_clients)
@@ -154,7 +150,7 @@ class AppState:
     def is_training_active(self) -> bool:
         return (
             self.session_id is not None
-            and self.current_round < self.total_rounds
+            and not self.failed and self.current_round < self.total_rounds
         )
 
 
@@ -181,7 +177,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="TrustFed Orchestrator",
     description="Privacy-preserving Federated Learning for financial fraud detection.",
-    version="1.0.0",
+    version="2.0.0",
     lifespan=lifespan,
 )
 
@@ -208,74 +204,26 @@ def verify_auth(x_api_key: str = Header(...)) -> None:
 # ---------------------------------------------------------------------------
 
 class RegisterRequest(BaseModel):
-    client_id: str
+    client_id: str = Field(pattern=r"^[A-Za-z0-9_-]{1,64}$")
     name: Optional[str] = None
 
 
 class UpdateRequest(BaseModel):
-    client_id: str
+    client_id: str = Field(pattern=r"^[A-Za-z0-9_-]{1,64}$")
     round_number: int
     state_dict_b64: str          # base64-encoded torch state dict bytes
-    n_samples: int
-    local_loss: Optional[float] = None
-    local_accuracy: Optional[float] = None
-    epsilon_spent: Optional[float] = 0.0
+    n_samples: int = Field(gt=0)
+    epsilon_total: float = Field(gt=0, allow_inf_nan=False)
+    delta: float = Field(gt=0, lt=1)
 
 
 class SessionStartRequest(BaseModel):
     name: str = "default"
-    num_rounds: Optional[int] = None
+    num_rounds: Optional[int] = Field(default=None, gt=0)
 
 
 # ---------------------------------------------------------------------------
 # Helper: global evaluation
-# ---------------------------------------------------------------------------
-
-def _evaluate_global_model(model: FraudNet) -> dict[str, float]:
-    """Evaluate the global model on the held-out test set."""
-    model.eval()
-    test_ds = APP_STATE.global_test_ds
-    all_logits: list[float] = []
-    all_labels: list[int] = []
-
-    with torch.no_grad():
-        # Process in mini-batches
-        batch_size = 512
-        for start in range(0, len(test_ds), batch_size):
-            X_batch = test_ds.X[start : start + batch_size]
-            y_batch = test_ds.y[start : start + batch_size]
-            logits = model(X_batch)
-            all_logits.extend(logits.tolist())
-            all_labels.extend(y_batch.int().tolist())
-
-    logits_t = torch.tensor(all_logits)
-    labels_t = torch.tensor(all_labels)
-
-    # BCE loss
-    loss = torch.nn.functional.binary_cross_entropy_with_logits(
-        logits_t, labels_t.float()
-    ).item()
-
-    probs = torch.sigmoid(logits_t).numpy()
-    preds = (probs >= 0.5).astype(int)
-    labels_np = np.array(all_labels)
-
-    metrics = {
-        "loss": round(loss, 6),
-        "accuracy": round(accuracy_score(labels_np, preds), 6),
-        "f1": round(f1_score(labels_np, preds, zero_division=0), 6),
-        "precision": round(precision_score(labels_np, preds, zero_division=0), 6),
-        "recall": round(recall_score(labels_np, preds, zero_division=0), 6),
-    }
-    try:
-        metrics["auc_roc"] = round(roc_auc_score(labels_np, probs), 6)
-    except Exception:
-        metrics["auc_roc"] = 0.0
-    return metrics
-
-
-# ---------------------------------------------------------------------------
-# Background task: attempt aggregation
 # ---------------------------------------------------------------------------
 
 def _try_aggregate(db: Session, round_start: float, timed_out: bool = False) -> None:
@@ -305,34 +253,22 @@ def _try_aggregate(db: Session, round_start: float, timed_out: bool = False) -> 
                     if node:
                         node.is_active = False
 
-        # Build state-dict list from base64 payloads
-        client_updates_for_agg: list[dict] = []
-        for u in updates:
-            raw = base64.b64decode(u["state_dict_b64"])
-            buf = io.BytesIO(raw)
-            sd = torch.load(buf, map_location="cpu", weights_only=True)
-            client_updates_for_agg.append(
-                {
-                    "state_dict": sd,
-                    "n_samples": u["n_samples"],
-                    "client_id": u["client_id"],
-                }
-            )
-
         # Aggregate
         round_wall_start = APP_STATE.round_start_time or round_start
-        APP_STATE.aggregator.aggregate(client_updates_for_agg)
+        APP_STATE.aggregator.aggregate(updates)
         duration = time.time() - round_wall_start
 
         # Evaluate
-        metrics = _evaluate_global_model(APP_STATE.aggregator.global_model)
+        metrics = evaluate(APP_STATE.aggregator.global_model, APP_STATE.validation)
+        if target_round == APP_STATE.total_rounds:
+            metrics["test"] = evaluate(
+                APP_STATE.aggregator.global_model,
+                APP_STATE.partitioner.get_global_test_dataset(), metrics["threshold"]
+            )
+        metrics["strategy"] = FL_CONFIG.strategy
+        metrics["features"] = list(APP_STATE.partitioner._df.drop(columns="Class").columns)
+        APP_STATE.latest_metrics = metrics
 
-        # Update epsilon
-        epsilons = [u.get("epsilon_spent", 0.0) or 0.0 for u in updates]
-        round_epsilon = float(np.mean(epsilons)) if epsilons else 0.0
-        APP_STATE.cumulative_epsilon += round_epsilon
-
-        # Checkpoint
         ckpt_path = APP_STATE.aggregator.save_checkpoint(metadata=metrics)
         APP_STATE.latest_checkpoint = ckpt_path
 
@@ -401,7 +337,8 @@ def _straggler_watchdog() -> None:
     stalled session failed if quorum cannot be met) once the round timeout elapses.
     """
     import time
-    from trustfed.server.database import get_session_factory, get_engine
+
+    from trustfed.server.database import get_engine, get_session_factory
     Session = get_session_factory(get_engine())
 
     while True:
@@ -424,6 +361,14 @@ def _straggler_watchdog() -> None:
                     _try_aggregate(db, APP_STATE.round_start_time, timed_out=True)
                 finally:
                     db.close()
+            else:
+                with APP_STATE._agg_lock, Session() as db:
+                    if (APP_STATE.is_training_active() and not APP_STATE.has_quorum()
+                            and time.time() - APP_STATE.round_start_time >= FL_CONFIG.round_timeout_seconds):
+                        session = db.get(FLSession, APP_STATE.session_id)
+                        session.status = "failed"
+                        db.commit()
+                        APP_STATE.failed = True
 
 
 threading.Thread(target=_straggler_watchdog, daemon=True).start()
@@ -436,7 +381,7 @@ threading.Thread(target=_straggler_watchdog, daemon=True).start()
 @app.get("/health")
 def health_check() -> dict:
     """Liveness probe."""
-    return {"status": "ok", "timestamp": datetime.datetime.utcnow().isoformat()}
+    return {"status": "ok", "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat()}
 
 
 # -- Session management -----------------------------------------------------
@@ -444,32 +389,41 @@ def health_check() -> dict:
 @app.post("/session/start", dependencies=[Depends(verify_auth)])
 def start_session(req: SessionStartRequest, db: Session = Depends(get_db)) -> dict:
     """Start a new federated learning session."""
-    num_rounds = req.num_rounds or FL_CONFIG.num_rounds
-    session = FLSession(name=req.name, status="running", total_rounds=num_rounds)
-    db.add(session)
-    db.commit()
-    db.refresh(session)
+    with APP_STATE._agg_lock:
+        num_rounds = req.num_rounds or FL_CONFIG.num_rounds
+        if FL_CONFIG.strategy == "prototype" and num_rounds != 1:
+            raise HTTPException(422, "The prototype classifier uses exactly one round")
+        if APP_STATE.is_training_active():
+            raise HTTPException(409, "Session already running")
+        session = FLSession(name=req.name, status="running", total_rounds=num_rounds)
+        db.add(session)
+        db.commit()
+        db.refresh(session)
 
-    APP_STATE.session_id = session.id
-    APP_STATE.session_name = req.name
-    APP_STATE.current_round = 0
-    APP_STATE.total_rounds = num_rounds
-    APP_STATE.cumulative_epsilon = 0.0
-    APP_STATE.latest_checkpoint = None
-    APP_STATE.clear_updates()
-    APP_STATE.round_start_time = time.time()
-    with APP_STATE._lock:
-        # Restore any previously dropped clients into active pool if they reconnect
-        APP_STATE._dropped_clients.clear()
+        APP_STATE.session_id = session.id
+        APP_STATE.session_name = req.name
+        APP_STATE.current_round = 0
+        APP_STATE.total_rounds = num_rounds
+        APP_STATE.failed = False
+        APP_STATE.bank_eps = {}
+        APP_STATE.latest_metrics = {}
+        APP_STATE.cumulative_epsilon = 0.0
+        APP_STATE.latest_checkpoint = None
+        APP_STATE.clear_updates()
+        APP_STATE.round_start_time = time.time()
+        with APP_STATE._lock:
+            # Restore any previously dropped clients into active pool if they reconnect
+            APP_STATE._dropped_clients.clear()
 
-    # Reset global model for this new session (preserve already-registered clients)
-    APP_STATE.aggregator = FedAvgAggregator()
+        # Reset global model for this new session (preserve already-registered clients)
+        folder = Path(SERVER_CONFIG.checkpoint_dir) / f"session_{session.id}"
+        APP_STATE.aggregator = FedAvgAggregator(srv_cfg=replace(SERVER_CONFIG, checkpoint_dir=str(folder)))
 
-    # Set expected clients from config (can be overridden per-session)
-    APP_STATE.expected_clients = FL_CONFIG.num_clients
+        # Set expected clients from config (can be overridden per-session)
+        APP_STATE.expected_clients = FL_CONFIG.num_clients
 
-    logger.info("Session %d started: %s (%d rounds)", session.id, req.name, num_rounds)
-    return {"session_id": session.id, "name": req.name, "num_rounds": num_rounds}
+        logger.info("Session %d started: %s (%d rounds)", session.id, req.name, num_rounds)
+        return {"session_id": session.id, "name": req.name, "num_rounds": num_rounds}
 
 
 @app.get("/session/status", dependencies=[Depends(verify_auth)])
@@ -499,14 +453,14 @@ def register_client(req: RegisterRequest, db: Session = Depends(get_db)) -> dict
     """Register a bank node with the orchestrator."""
     existing = db.query(ClientNode).filter_by(client_id=req.client_id).first()
     if existing:
-        existing.last_seen = datetime.datetime.utcnow()
+        existing.last_seen = datetime.datetime.now(datetime.timezone.utc)
         existing.is_active = True
         db.commit()
     else:
         node = ClientNode(
             client_id=req.client_id,
             name=req.name or req.client_id,
-            last_seen=datetime.datetime.utcnow(),
+            last_seen=datetime.datetime.now(datetime.timezone.utc),
         )
         db.add(node)
         db.commit()
@@ -543,9 +497,11 @@ def get_global_weights() -> dict:
     Broadcast current global model weights to clients.
     Returns base64-encoded PyTorch state dict bytes.
     """
-    weights_bytes = APP_STATE.aggregator.get_global_weights_bytes()
+    with APP_STATE._agg_lock:
+        weights_bytes = APP_STATE.aggregator.get_global_weights_bytes()
+        current_round = APP_STATE.current_round
     return {
-        "round": APP_STATE.current_round,
+        "round": current_round,
         "state_dict_b64": base64.b64encode(weights_bytes).decode("utf-8"),
         "is_training_active": APP_STATE.is_training_active(),
     }
@@ -559,65 +515,69 @@ def receive_update(
     background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
 ) -> dict:
-    """
-    Accept a privacy-protected parameter update from a client node.
+    """Validate and store one update per registered bank and round."""
+    with APP_STATE._agg_lock:
+        if not APP_STATE.is_training_active():
+            raise HTTPException(status_code=400, detail="No active training session.")
 
-    After storing the update, attempt FedAvg aggregation if quorum is met.
-    """
-    if not APP_STATE.is_training_active():
-        raise HTTPException(status_code=400, detail="No active training session.")
+        if req.round_number != APP_STATE.current_round + 1:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Stale update: expected round {APP_STATE.current_round + 1}, got {req.round_number}",
+            )
 
-    if req.round_number != APP_STATE.current_round + 1:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Stale update: expected round {APP_STATE.current_round + 1}, got {req.round_number}",
-        )
+        if req.client_id not in APP_STATE.active_client_ids():
+            raise HTTPException(403, "Register before submitting an update")
+        if any(u["client_id"] == req.client_id for u in APP_STATE.get_updates()):
+            raise HTTPException(409, "Duplicate update")
+        if (req.delta != DP_CONFIG.delta or req.epsilon_total > DP_CONFIG.max_epsilon
+                or req.epsilon_total <= APP_STATE.bank_eps.get(req.client_id, 0.)):
+            raise HTTPException(422, "Invalid cumulative privacy report")
+        try:
+            raw = base64.b64decode(req.state_dict_b64, validate=True)
+            sd = torch.load(io.BytesIO(raw), map_location="cpu", weights_only=True)
+            expected = APP_STATE.aggregator.global_model.state_dict()
+            if sd.keys() != expected.keys() or any(
+                t.shape != expected[k].shape or t.dtype != expected[k].dtype
+                or not torch.isfinite(t).all() for k, t in sd.items()
+            ):
+                raise ValueError
+        except Exception as exc:
+            raise HTTPException(422, "Invalid model state") from exc
+        APP_STATE.bank_eps[req.client_id] = req.epsilon_total
+        APP_STATE.cumulative_epsilon = max(APP_STATE.bank_eps.values())
+        APP_STATE.add_update(req.client_id, {
+            "client_id": req.client_id, "state_dict": sd, "n_samples": req.n_samples,
+            "epsilon_spent": req.epsilon_total,
+        })
 
-    # Ensure sender is counted in registered clients
-    APP_STATE.register_client(req.client_id)
-    if APP_STATE.round_start_time is None:
-        APP_STATE.round_start_time = time.time()
+        # Update client last_seen
+        node = db.query(ClientNode).filter_by(client_id=req.client_id).first()
+        if node:
+            node.last_seen = datetime.datetime.now(datetime.timezone.utc)
+            db.commit()
 
-    # Store update
-    APP_STATE.add_update(
-        req.client_id,
-        {
-            "client_id": req.client_id,
-            "state_dict_b64": req.state_dict_b64,
-            "n_samples": req.n_samples,
-            "local_loss": req.local_loss,
-            "local_accuracy": req.local_accuracy,
-            "epsilon_spent": req.epsilon_spent,
-        },
-    )
-
-    # Update client last_seen
-    node = db.query(ClientNode).filter_by(client_id=req.client_id).first()
-    if node:
-        node.last_seen = datetime.datetime.utcnow()
-        db.commit()
-
-    logger.info(
-        "Update received from %s (round %d, %d samples, ε=%.4f)",
-        req.client_id, req.round_number, req.n_samples,
-        req.epsilon_spent or 0.0,
-    )
-
-    # Aggregate only when ALL registered clients have responded.
-    # This prevents early aggregation that would lock out slower clients.
-    if APP_STATE.all_clients_responded():
         logger.info(
-            "All %d clients responded — triggering aggregation for round %d.",
-            APP_STATE.num_registered(), req.round_number,
+            "Update received from %s (round %d, %d samples, ε=%.4f)",
+            req.client_id, req.round_number, req.n_samples,
+            req.epsilon_total,
         )
-        _try_aggregate(db, APP_STATE.round_start_time or time.time())
 
-    return {
-        "message": "update received",
-        "responded": APP_STATE.num_responded(),
-        "registered": APP_STATE.num_registered(),
-        "quorum_met": APP_STATE.has_quorum(),
-    }
+        # Aggregate only when ALL registered clients have responded.
+        # This prevents early aggregation that would lock out slower clients.
+        if APP_STATE.all_clients_responded():
+            logger.info(
+                "All %d clients responded — triggering aggregation for round %d.",
+                APP_STATE.num_registered(), req.round_number,
+            )
+            _try_aggregate(db, APP_STATE.round_start_time or time.time())
+
+        return {
+            "message": "update received",
+            "responded": APP_STATE.num_responded(),
+            "registered": APP_STATE.num_registered(),
+            "quorum_met": APP_STATE.has_quorum(),
+        }
 
 
 # -- Metrics / monitoring ---------------------------------------------------
@@ -667,12 +627,16 @@ def get_summary(db: Session = Depends(get_db)) -> dict:
     return {
         "session_id": APP_STATE.session_id,
         "session_name": APP_STATE.session_name,
+        "strategy": FL_CONFIG.strategy,
         "status": status,
         "current_round": APP_STATE.current_round,
         "total_rounds": APP_STATE.total_rounds,
         "cumulative_epsilon": APP_STATE.cumulative_epsilon,
         "delta": DP_CONFIG.delta,
         "max_epsilon": DP_CONFIG.max_epsilon,
+        "epsilon_by_bank": APP_STATE.bank_eps.copy(),
+        "validation": {k:v for k,v in APP_STATE.latest_metrics.items() if k != "test"},
+        "test": APP_STATE.latest_metrics.get("test"),
         "mechanism": DP_CONFIG.mechanism,
         "registered_clients": APP_STATE.num_registered(),
         "dropped_clients": APP_STATE.num_dropped(),
@@ -681,7 +645,7 @@ def get_summary(db: Session = Depends(get_db)) -> dict:
         "responded_this_round": APP_STATE.num_responded(),
         "is_training_active": APP_STATE.is_training_active(),
         "latest_checkpoint": APP_STATE.latest_checkpoint,
-        "non_iid_partitions": APP_STATE.partitioner.client_data_summary(),
+        "non_iid_partitions": APP_STATE.shards,
     }
 
 
@@ -763,7 +727,7 @@ def export_session_report(
         )
 
     report = {
-        "generated_at": datetime.datetime.utcnow().isoformat(),
+        "generated_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
         "summary": summary,
         "rounds": rounds,
         "client_updates": client_logs,

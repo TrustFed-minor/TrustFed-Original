@@ -1,6 +1,6 @@
 # Core ML
-torch>=2.1.0
-torchvision>=0.16.0
+torch==2.7.1
+opacus==1.5.4
 
 # Web framework (server)
 fastapi>=0.110.0

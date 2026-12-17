@@ -10,6 +10,7 @@ Usage
 from __future__ import annotations
 
 import uvicorn
+
 from trustfed.config import SERVER_CONFIG
 
 

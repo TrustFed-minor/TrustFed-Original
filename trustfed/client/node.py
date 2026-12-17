@@ -15,18 +15,19 @@ from __future__ import annotations
 import base64
 import io
 import logging
+import os
 import time
 from typing import Optional
 
 import requests
 import torch
-import torch.nn as nn
-from torch.optim import Adam
 
-from trustfed.config import FL_CONFIG, DP_CONFIG, DATA_CONFIG, SERVER_CONFIG
-from trustfed.data.partitioner import FederatedDataPartitioner, TransactionDataset
+from trustfed.config import FL_CONFIG, SERVER_CONFIG
+from trustfed.data.partitioner import FederatedDataPartitioner
 from trustfed.models.fraud_net import FraudNet, build_model
-from trustfed.privacy.dp_engine import DPEngine
+from trustfed.privacy.dp_engine import BudgetExceeded, DPEngine
+from trustfed.prototype import fit_prototype
+from trustfed.training import train_local
 
 logger = logging.getLogger(__name__)
 logging.basicConfig(
@@ -68,6 +69,8 @@ class ClientNode:
         client_idx: int,
         name: Optional[str] = None,
     ) -> None:
+        if not 0 <= client_idx < FL_CONFIG.num_clients:
+            raise ValueError("Invalid bank shard index")
         self.client_id = client_id
         self.client_idx = client_idx
         self.name = name or client_id
@@ -76,7 +79,7 @@ class ClientNode:
         self.model: FraudNet = build_model()
 
         # DP engine with per-client budget tracker
-        self.dp_engine = DPEngine()
+        self.dp_engine = DPEngine(ledger=os.getenv("DP_LEDGER", "privacy.sqlite"), shard=client_idx)
 
         # Data partitioner (each client loads its own shard)
         partitioner = FederatedDataPartitioner()
@@ -155,62 +158,10 @@ class ClientNode:
         raise RuntimeError(f"[{self.client_id}] Failed to fetch weights: {last_exc}")
 
     # ------------------------------------------------------------------
-    # Local training
-    # ------------------------------------------------------------------
-
-    def _local_train(self) -> tuple[float, float, int]:
-        """
-        Train the local model for ``local_epochs`` epochs.
-
-        Returns (avg_loss, accuracy, total_steps)
-        """
-        self.model.train()
-        pos_weight = self.train_ds.pos_weight()
-        criterion = nn.BCEWithLogitsLoss(pos_weight=pos_weight)
-        optimizer = Adam(self.model.parameters(), lr=FL_CONFIG.learning_rate)
-
-        total_loss = 0.0
-        correct = 0
-        total = 0
-        num_steps = 0
-
-        for epoch in range(FL_CONFIG.local_epochs):
-            for X_batch, y_batch in self.train_loader:
-                if X_batch.size(0) < 2:
-                    continue
-                optimizer.zero_grad()
-                logits = self.model(X_batch)
-                loss = criterion(logits, y_batch)
-                loss.backward()
-
-                # ----- DP: clip gradients -----
-                pre_clip_norm = self.dp_engine.clip_gradients(self.model)
-
-                # ----- DP: inject noise calibrated to batch sensitivity C/B -----
-                self.dp_engine.add_noise(self.model, batch_size=len(X_batch))
-
-                optimizer.step()
-
-                total_loss += loss.item()
-                preds = (torch.sigmoid(logits) >= 0.5).float()
-                correct += (preds == y_batch).sum().item()
-                total += len(y_batch)
-                num_steps += 1
-
-        avg_loss = total_loss / max(num_steps, 1)
-        accuracy = correct / max(total, 1)
-        return avg_loss, accuracy, num_steps
-
-    # ------------------------------------------------------------------
     # Upload update
-    # ------------------------------------------------------------------
-
     def _upload_update(
         self,
         round_number: int,
-        local_loss: float,
-        local_accuracy: float,
-        eps_spent: float,
     ) -> bool:
         """
         Serialise local model and POST it to the orchestrator.
@@ -224,9 +175,8 @@ class ClientNode:
             "round_number": round_number,
             "state_dict_b64": state_dict_b64,
             "n_samples": len(self.train_ds),
-            "local_loss": round(local_loss, 6),
-            "local_accuracy": round(local_accuracy, 6),
-            "epsilon_spent": round(eps_spent, 6),
+            "epsilon_total": self.dp_engine.total,
+            "delta": self.dp_engine.cfg.delta,
         }
         try:
             resp = requests.post(
@@ -267,35 +217,15 @@ class ClientNode:
         logger.info("[%s] === Round %d start ===", self.client_id, round_number)
 
         # 1. Fetch global weights
-        self.fetch_global_weights()
-
-        # 2. Local training with DP
-        local_loss, local_acc, num_steps = self._local_train()
-
-        # 3. Compute and record DP budget spent in this round
-        eps_round = self.dp_engine.compute_round_epsilon(
-            dataset_size=len(self.train_ds),
-            batch_size=FL_CONFIG.batch_size,
-            num_steps=num_steps,
-        )
-        self.dp_engine.record_round(eps_round)
-        cumulative_eps = self.dp_engine.budget.cumulative_epsilon
-
-        logger.info(
-            "[%s] Round %d trained | loss=%.4f acc=%.4f ε_round=%.4f ε_total=%.4f",
-            self.client_id, round_number, local_loss, local_acc, eps_round, cumulative_eps,
-        )
-
-        # Check privacy budget
-        if self.dp_engine.is_budget_exhausted():
-            logger.warning(
-                "[%s] Privacy budget exhausted (ε=%.2f). Stopping participation.",
-                self.client_id, cumulative_eps,
-            )
+        payload = self.fetch_global_weights()
+        if payload["round"] != round_number - 1:
             return False
-
-        # 4. Upload DP-protected parameters
-        return self._upload_update(round_number, local_loss, local_acc, eps_round)
+        if FL_CONFIG.strategy == "prototype":
+            fit_prototype(self.model, self.train_ds, self.dp_engine)
+        else:
+            train_local(self.model, self.train_loader, FL_CONFIG.local_epochs,
+                        self.dp_engine, FL_CONFIG.prox_mu)
+        return self._upload_update(round_number)
 
     # ------------------------------------------------------------------
     # Full training loop
@@ -352,11 +282,13 @@ class ClientNode:
                             )
                             target_round = 1
                             last_round_participated = 0
-                            self.dp_engine = DPEngine()
+
                         self.register()
                         if srv_session_id is not None:
                             registered_session_id = srv_session_id
 
+                    if srv_status == "failed":
+                        raise SystemExit("Session failed to reach quorum")
                     if srv_status == "completed":
                         if last_round_participated > 0:
                             logger.info("[%s] Session completed by server.", self.client_id)
@@ -399,12 +331,11 @@ class ClientNode:
             if target_round > num_rounds:
                 break
 
-            # Check privacy budget
-            if self.dp_engine.is_budget_exhausted():
-                logger.warning("[%s] Budget exhausted — exiting.", self.client_id)
+            try:
+                success = self.participate_in_round(target_round)
+            except BudgetExceeded as exc:
+                logger.warning("[%s] Stopping before training: %s", self.client_id, exc)
                 break
-
-            success = self.participate_in_round(target_round)
             if success:
                 last_round_participated = target_round
 
@@ -424,7 +355,5 @@ class ClientNode:
             "[%s] Training complete. Participated in %d rounds. Final ε=%.4f",
             self.client_id,
             last_round_participated,
-            self.dp_engine.budget.cumulative_epsilon,
+            self.dp_engine.total,
         )
-        logger.info("[%s] Privacy budget summary: %s", self.client_id,
-                    self.dp_engine.budget_summary())

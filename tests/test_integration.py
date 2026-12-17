@@ -208,7 +208,7 @@ class TestOrchestratorLifecycle:
                         n_samples=samples,
                         local_loss=0.42,
                         local_accuracy=0.91,
-                        epsilon_spent=eps,
+                        epsilon_total=eps, delta=1e-5,
                     ),
                     BackgroundTasks(),
                     db,
@@ -217,7 +217,7 @@ class TestOrchestratorLifecycle:
 
             s1 = get_summary(db)
             assert s1["current_round"] == 1
-            assert abs(s1["cumulative_epsilon"] - 0.40) < 1e-5
+            assert abs(s1["cumulative_epsilon"] - 0.50) < 1e-5
 
             # Round 2: bank_C drops out; only bank_A and bank_B respond
             round2_resps = []
@@ -230,7 +230,7 @@ class TestOrchestratorLifecycle:
                         n_samples=samples,
                         local_loss=0.35,
                         local_accuracy=0.93,
-                        epsilon_spent=eps,
+                        epsilon_total=2*eps, delta=1e-5,
                     ),
                     BackgroundTasks(),
                     db,
@@ -245,6 +245,8 @@ class TestOrchestratorLifecycle:
 
             s2 = get_summary(db)
             assert s2["current_round"] == 2
+            assert s2["epsilon_by_bank"] == {"bank_A": .6, "bank_B": .8, "bank_C": .5}
+            assert s2["cumulative_epsilon"] == .8
             assert s2["registered_clients"] == 2
             assert s2["dropped_clients"] == 1
             assert s2["dropped_client_ids"] == ["bank_C"]
@@ -259,7 +261,7 @@ class TestOrchestratorLifecycle:
                         n_samples=samples,
                         local_loss=0.31,
                         local_accuracy=0.94,
-                        epsilon_spent=eps,
+                        epsilon_total=3*eps, delta=1e-5,
                     ),
                     BackgroundTasks(),
                     db,
@@ -324,3 +326,28 @@ class TestBenchmarkPipeline:
         assert (out_dir / "round_metrics.csv").exists()
         assert (out_dir / "accuracy_f1_rounds.png").exists()
         assert (out_dir / "privacy_utility_tradeoff.png").exists()
+
+
+def test_rejected_updates_do_not_advance_round(isolated_orchestrator):
+    with isolated_orchestrator() as db:
+        register_client(RegisterRequest(client_id="bank_A"), db)
+        start_session(SessionStartRequest(num_rounds=1), db)
+        payload = dict(client_id="bank_A", round_number=1, n_samples=5,
+                       state_dict_b64=base64.b64encode(build_model().get_state_bytes()).decode(),
+                       epsilon_total=.2, delta=1e-5)
+        for override, code in [
+            (dict(client_id="unknown"), 403),
+            (dict(epsilon_total=100.), 422),
+            (dict(delta=.1), 422),
+            (dict(state_dict_b64="invalid"), 422),
+            (dict(round_number=2), 400),
+        ]:
+            with pytest.raises(HTTPException) as exc:
+                receive_update(UpdateRequest(**(payload | override)), BackgroundTasks(), db)
+            assert exc.value.status_code == code
+            assert APP_STATE.num_responded() == 0 and APP_STATE.cumulative_epsilon == 0
+        receive_update(UpdateRequest(**payload), BackgroundTasks(), db)
+        with pytest.raises(HTTPException) as exc:
+            receive_update(UpdateRequest(**payload), BackgroundTasks(), db)
+        assert exc.value.status_code == 409
+        assert APP_STATE.current_round == 0 and APP_STATE.num_responded() == 1

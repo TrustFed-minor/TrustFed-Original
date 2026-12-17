@@ -10,30 +10,26 @@ Coverage:
 """
 from __future__ import annotations
 
-import io
-import math
 import numpy as np
 import pytest
 import torch
 import torch.nn as nn
 
-from trustfed.config import DPConfig, FLConfig, ModelConfig, DataConfig
-from trustfed.models.fraud_net import FraudNet, build_model
-from trustfed.privacy.dp_engine import (
-    DPEngine,
-    PrivacyBudget,
-    _compute_epsilon_gaussian,
-    compute_parameter_delta,
-    apply_parameter_delta,
-)
-from trustfed.server.aggregator import FedAvgAggregator
+from trustfed.config import DataConfig, DPConfig, FLConfig, ModelConfig
 from trustfed.data.partitioner import (
-    dirichlet_partition,
-    generate_synthetic_transactions,
     FederatedDataPartitioner,
     TransactionDataset,
+    dirichlet_partition,
+    generate_synthetic_transactions,
 )
-
+from trustfed.models.fraud_net import FraudNet, build_model
+from trustfed.privacy.dp_engine import (
+    BudgetExceeded,
+    DPEngine,
+    apply_parameter_delta,
+    compute_parameter_delta,
+)
+from trustfed.server.aggregator import FedAvgAggregator
 
 # ===========================================================================
 # FraudNet Tests
@@ -79,62 +75,60 @@ class TestFraudNet:
 
 class TestDPEngine:
 
-    def _make_model_with_grads(self):
+    def test_per_sample_clipping(self):
+        from opacus import GradSampleModule
+        from opacus.optimizers import DPOptimizer
+        model = GradSampleModule(nn.Linear(1, 1, bias=False))
+        opt = DPOptimizer(optimizer=torch.optim.SGD(model.parameters(), lr=1.),
+                          noise_multiplier=0., max_grad_norm=1., expected_batch_size=2)
+        before = next(model.parameters()).item()
+        model(torch.tensor([[100.], [-2.]])).mean().backward()
+        opt.step()
+        # Two opposing unit clipped gradients cancel. Clipping the mean would move it.
+        assert next(model.parameters()).item() == pytest.approx(before, abs=1e-6)
+
+    def test_fedprox_dp_training(self):
+        from torch.utils.data import DataLoader, TensorDataset
+
+        from trustfed.training import train_local
         model = build_model()
-        x = torch.randn(8, 30)
-        y = torch.randint(0, 2, (8,)).float()
-        loss = nn.BCEWithLogitsLoss()(model(x), y)
-        loss.backward()
-        return model
+        initial = model.get_state_bytes()
+        loader = DataLoader(TensorDataset(torch.randn(16, 30), torch.zeros(16)), batch_size=8)
+        engine = DPEngine(DPConfig(noise_multiplier=2.))
+        train_local(model, loader, 1, engine, mu=.1)
+        assert engine.history == ((2., .5, 2),)
+        assert model.get_state_bytes() != initial
+        FraudNet.from_state_bytes(model.get_state_bytes())
 
-    def test_gradient_clipping_reduces_norm(self):
-        cfg = DPConfig(max_grad_norm=0.1)
-        engine = DPEngine(cfg)
-        model = self._make_model_with_grads()
-        engine.clip_gradients(model)
-        # After clipping, global norm should be ≤ max_grad_norm + small fp tolerance
-        total_norm = sum(
-            p.grad.norm() ** 2 for p in model.parameters() if p.grad is not None
-        ) ** 0.5
-        assert float(total_norm) <= cfg.max_grad_norm + 1e-4, \
-            f"Norm {total_norm:.4f} > clip bound {cfg.max_grad_norm}"
+    def test_budget_restart_and_refusal(self, tmp_path):
+        path = tmp_path / "ledger.sqlite"
+        cfg = DPConfig(noise_multiplier=2.)
+        first = DPEngine(cfg, ledger=path).reserve(100, 1)
+        second = DPEngine(cfg, ledger=path).reserve(100, 1)
+        assert second > first > 0
+        cfg.max_epsilon = second
+        with pytest.raises(BudgetExceeded):
+            DPEngine(cfg, ledger=path).reserve(100, 1)
+        assert DPEngine(cfg, ledger=path, shard=1).reserve(100, 1) == first
 
-    def test_noise_injection_changes_gradients(self):
-        engine = DPEngine()
-        model = self._make_model_with_grads()
-        grads_before = [p.grad.clone() for p in model.parameters() if p.grad is not None]
-        engine.add_noise(model, dataset_size=1000, batch_size=64, num_steps=1)
-        grads_after = [p.grad.clone() for p in model.parameters() if p.grad is not None]
-        # At least one gradient should have changed
-        changed = any(
-            not torch.allclose(g1, g2) for g1, g2 in zip(grads_before, grads_after)
-        )
-        assert changed, "Noise injection did not change any gradient"
+    def test_preflight_preserves_model(self):
+        from torch.utils.data import DataLoader, TensorDataset
 
-    def test_privacy_budget_accumulates(self):
-        budget = PrivacyBudget(delta=1e-5)
-        budget.update(0.5)
-        budget.update(0.3)
-        assert abs(budget.cumulative_epsilon - 0.8) < 1e-9
-        assert budget.rounds_completed == 2
+        from trustfed.training import train_local
+        model = build_model()
+        initial = model.get_state_bytes()
+        loader = DataLoader(TensorDataset(torch.randn(8, 30), torch.zeros(8)), batch_size=4)
+        with pytest.raises(BudgetExceeded):
+            train_local(model, loader, 1, DPEngine(DPConfig(max_epsilon=.001)))
+        assert model.get_state_bytes() == initial
 
-    def test_budget_exhaustion(self):
-        cfg = DPConfig(max_epsilon=1.0)
-        engine = DPEngine(cfg)
-        engine.budget.update(1.5)
-        assert engine.is_budget_exhausted()
+    def test_unsupported_mechanism(self):
+        with pytest.raises(ValueError):
+            DPEngine(DPConfig(mechanism="laplace"))
 
-    def test_epsilon_gaussian_monotone_in_steps(self):
-        eps1 = _compute_epsilon_gaussian(10, 0.01, 1.1, 1e-5)
-        eps2 = _compute_epsilon_gaussian(100, 0.01, 1.1, 1e-5)
-        assert eps2 > eps1, "More steps should use more ε"
-
-    def test_laplace_noise_mechanism(self):
-        cfg = DPConfig(mechanism="laplace", noise_multiplier=1.0, max_grad_norm=1.0)
-        engine = DPEngine(cfg)
-        model = self._make_model_with_grads()
-        eps = engine.add_noise(model, dataset_size=500, batch_size=32, num_steps=5)
-        assert eps > 0.0
+    def test_noise_lowers_epsilon(self):
+        assert DPEngine(DPConfig(noise_multiplier=2.)).reserve(100, 1) < DPEngine(
+            DPConfig(noise_multiplier=1.)).reserve(100, 1)
 
     def test_parameter_delta_and_apply(self):
         import copy
@@ -305,7 +299,6 @@ class TestDataPartitioner:
         assert float(pw) > 1.0, "pos_weight should be >1 for class-imbalanced data"
 
     def test_federated_partitioner_client_count(self, tmp_path):
-        import os
         cfg = DataConfig(
             num_samples=2000,
             dataset_path=str(tmp_path / "tx.parquet"),
@@ -333,16 +326,15 @@ class TestDataPartitioner:
 class TestEndToEndLocal:
     """Quick integration test: simulates one FL round locally."""
 
-    def test_one_round_aggregation(self):
+    def test_one_round_aggregation(self, tmp_path, monkeypatch):
         """Train one local epoch per client and aggregate — should not crash."""
-        from trustfed.config import DataConfig, FLConfig
-        cfg_data = DataConfig(num_samples=1000, dataset_path="test_data.parquet", seed=99)
-        cfg_fl = FLConfig(local_epochs=1, batch_size=32, num_clients=2)
+        from trustfed.config import DataConfig
+        cfg_data = DataConfig(num_samples=1000, dataset_path=str(tmp_path / "test_data.parquet"), seed=99)
 
-        from trustfed.config import FL_CONFIG, DATA_CONFIG
-        FL_CONFIG.num_clients = 2
-        FL_CONFIG.local_epochs = 1
-        FL_CONFIG.batch_size = 32
+        from trustfed.config import FL_CONFIG
+        monkeypatch.setattr(FL_CONFIG, "num_clients", 2)
+        monkeypatch.setattr(FL_CONFIG, "local_epochs", 1)
+        monkeypatch.setattr(FL_CONFIG, "batch_size", 32)
 
         partitioner = FederatedDataPartitioner(cfg_data)
         agg = FedAvgAggregator()
@@ -365,11 +357,3 @@ class TestEndToEndLocal:
         new_sd = agg.aggregate(updates)
         assert new_sd is not None
         assert agg.current_round == 1
-
-        # Cleanup
-        import os
-        if os.path.exists("test_data.parquet"):
-            os.remove("test_data.parquet")
-        FL_CONFIG.num_clients = 3
-        FL_CONFIG.local_epochs = 3
-        FL_CONFIG.batch_size = 64

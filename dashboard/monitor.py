@@ -89,7 +89,7 @@ def _build_header(summary: dict) -> Panel:
     eps = summary.get("cumulative_epsilon", 0.0)
     max_eps = summary.get("max_epsilon", DP_CONFIG.max_epsilon) or DP_CONFIG.max_epsilon
     eps_pct = eps / max_eps * 100
-    text.append(f"\nCumulative ε = {eps:.4f}  δ = {summary.get('delta', DP_CONFIG.delta):.1e}  ")
+    text.append(f"\nMax bank ε = {eps:.4f}  δ = {summary.get('delta', DP_CONFIG.delta):.1e}  ")
     text.append(f"Budget used: {eps_pct:.1f}%", style="bold red" if eps_pct > 80 else "")
     return Panel(text, title="[bold]TrustFed Dashboard[/bold]", border_style="cyan")
 
@@ -115,7 +115,7 @@ def _build_metrics_table(rounds: list[dict]) -> Panel:
             f"{r.get('f1', 0.0):.4f}",
             f"{r.get('precision', 0.0):.4f}",
             f"{r.get('recall', 0.0):.4f}",
-            f"{r.get('auc_roc', 0.0):.4f}",
+            f"{r['auc_roc']:.4f}" if r.get("auc_roc") is not None else "—",
             str(r.get("clients", "")),
             f"{r.get('cumulative_epsilon', 0.0):.4f}",
             f"{r.get('duration_s', 0.0):.1f}",
@@ -247,7 +247,7 @@ WEB_HTML = """<!DOCTYPE html>
   <div class="card">
     <div class="grid">
       <div class="metric"><div class="val" id="m-round">0/0</div><div class="lbl">Round</div></div>
-      <div class="metric"><div class="val" id="m-eps">0.0000</div><div class="lbl">Cumulative ε</div></div>
+      <div class="metric"><div class="val" id="m-eps">0.0000</div><div class="lbl">Max bank ε</div></div>
       <div class="metric"><div class="val" id="m-reg">0</div><div class="lbl">Active Clients</div></div>
       <div class="metric"><div class="val" id="m-drop">0</div><div class="lbl">Dropped / Timed Out</div></div>
       <div class="metric"><div class="val" id="m-resp">0</div><div class="lbl">Responded (This Round)</div></div>
@@ -259,19 +259,25 @@ WEB_HTML = """<!DOCTYPE html>
     </div>
   </div>
 
+  <div class="card">
+    <h3>Bank privacy budgets</h3>
+    <div id="banks"></div>
+    <h3 id="evaluation-title">Validation</h3>
+    <div id="fraud-metrics" class="grid"></div>
+  </div>
   <div class="charts-grid">
     <div class="card">
-      <h3 style="margin-top:0; color: var(--blue);">Loss, Accuracy &amp; F1 Over Rounds</h3>
+      <h3 style="margin-top:0; color: var(--blue);">Validation loss, accuracy and F1</h3>
       <div class="chart-box"><canvas id="perfChart"></canvas></div>
     </div>
     <div class="card">
-      <h3 style="margin-top:0; color: var(--blue);">Cumulative Privacy Budget (ε) Growth</h3>
+      <h3 style="margin-top:0; color: var(--blue);">Highest cumulative ε across banks</h3>
       <div class="chart-box"><canvas id="epsChart"></canvas></div>
     </div>
   </div>
 
   <div class="card">
-    <h3 style="margin-top:0; color: var(--blue);">Round-by-Round Global Metrics</h3>
+    <h3 style="margin-top:0; color: var(--blue);">Round-by-round validation metrics</h3>
     <div style="overflow-x:auto;">
       <table>
         <thead>
@@ -293,7 +299,7 @@ WEB_HTML = """<!DOCTYPE html>
     <div class="card">
       <h3 style="margin-top:0; color: var(--blue);">Recent Per-Client Updates</h3>
       <table>
-        <thead><tr><th>Client ID</th><th>Round</th><th>Samples</th><th>Local Loss</th><th>Local Acc</th><th>ε Spent</th></tr></thead>
+        <thead><tr><th>Client ID</th><th>Round</th><th>Samples</th><th>Bank ε (total)</th></tr></thead>
         <tbody id="clients-body"></tbody>
       </table>
     </div>
@@ -328,7 +334,7 @@ WEB_HTML = """<!DOCTYPE html>
       type: 'line',
       data: {
         labels: [],
-        datasets: [{ label: 'Cumulative ε', data: [], borderColor: '#e3b341', backgroundColor: 'rgba(227,179,65,0.15)', fill: true, tension: 0.25 }]
+        datasets: [{ label: 'Max bank ε', data: [], borderColor: '#e3b341', backgroundColor: 'rgba(227,179,65,0.15)', fill: true, tension: 0.25 }]
       },
       options: commonOpts
     });
@@ -357,6 +363,29 @@ WEB_HTML = """<!DOCTYPE html>
       document.getElementById('m-drop').textContent = s.dropped_clients ?? 0;
       document.getElementById('m-resp').textContent = s.responded_this_round ?? 0;
 
+      const banks = document.getElementById('banks');
+      banks.replaceChildren();
+      for (const [id, spent] of Object.entries(s.epsilon_by_bank || {})) {
+        const row = document.createElement('p');
+        row.textContent = id + '   •   ε ' + spent.toFixed(3) + ' used   •   ' +
+          (maxEps - spent).toFixed(3) + ' remaining';
+        row.style.color = spent >= maxEps * .8 ? 'var(--amber)' : 'var(--green)';
+        banks.append(row);
+      }
+      const m = s.test || s.validation || {};
+      document.getElementById('evaluation-title').textContent =
+        s.test ? 'Final held-out test' : 'Validation';
+      const panel = document.getElementById('fraud-metrics');
+      panel.replaceChildren();
+      for (const key of ['precision','recall','f1','average_precision','threshold','fp','fn','tp']) {
+        const tile = document.createElement('div');
+        tile.className = 'metric';
+        const val = document.createElement('div');
+        val.className = 'val';
+        val.textContent = m[key] == null ? '—' : Number(m[key]).toFixed(key.length === 2 ? 0 : 3);
+        tile.append(val, key.replace('_',' '));
+        panel.append(tile);
+      }
       const badge = document.getElementById('m-status');
       badge.textContent = status;
       badge.className = 'badge status-' + status;
@@ -376,7 +405,7 @@ WEB_HTML = """<!DOCTYPE html>
           <td>${Number(r.f1).toFixed(4)}</td>
           <td>${Number(r.precision).toFixed(4)}</td>
           <td>${Number(r.recall).toFixed(4)}</td>
-          <td>${Number(r.auc_roc).toFixed(4)}</td>
+          <td>${r.auc_roc == null ? "—" : Number(r.auc_roc).toFixed(4)}</td>
           <td>${r.clients}</td>
           <td>${Number(r.cumulative_epsilon).toFixed(4)}</td>
           <td>${Number(r.duration_s).toFixed(1)}s</td>
@@ -397,8 +426,6 @@ WEB_HTML = """<!DOCTYPE html>
           <td>${c.client_id}</td>
           <td>${c.round}</td>
           <td>${c.n_samples}</td>
-          <td>${c.local_loss != null ? Number(c.local_loss).toFixed(4) : '-'}</td>
-          <td>${c.local_accuracy != null ? Number(c.local_accuracy).toFixed(4) : '-'}</td>
           <td>${c.epsilon_spent != null ? Number(c.epsilon_spent).toFixed(4) : '0.0000'}</td>
         </tr>`).join('');
 
@@ -419,7 +446,7 @@ WEB_HTML = """<!DOCTYPE html>
     }
   }
 
-  initCharts();
+  if (typeof Chart !== "undefined") initCharts();
   refresh();
   setInterval(refresh, 3000);
 </script>
@@ -464,7 +491,7 @@ def run_web_dashboard(port: int = 8080) -> None:
         )
 
     print(f"Starting TrustFed web dashboard on http://localhost:{port}")
-    uvicorn.run(dash_app, host="0.0.0.0", port=port, log_level="warning")
+    uvicorn.run(dash_app, host="127.0.0.1", port=port, log_level="warning")
 
 
 def main() -> None:
