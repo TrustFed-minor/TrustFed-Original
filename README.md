@@ -27,9 +27,9 @@ python -m pip install -e .
 python -m trustfed.demo
 ```
 
-Open **http://127.0.0.1:8080** when the monitor starts. The first run downloads the [public ULB credit-card dataset](https://storage.googleapis.com/download.tensorflow.org/data/creditcard.csv) to `data/creditcard.csv` and verifies its SHA-256. The raw data is excluded from the project. If the download is unavailable, omit `--creditcard` to generate synthetic data. The dashboard uses Chart.js from a CDN. Tables and metrics work without the charts.
+Open **http://127.0.0.1:8080** when the monitor starts. The first run downloads the [public ULB credit-card dataset](https://storage.googleapis.com/download.tensorflow.org/data/creditcard.csv) to `data/creditcard.csv` and verifies its SHA-256. The raw data is excluded from the project. If the download is unavailable, use `--synthetic` to generate synthetic data. The dashboard uses Chart.js from a CDN. Tables and metrics work without the charts.
 
-The launcher starts the server, dashboard and a trusted relay and three network-disabled Docker workers. It validates the completed session and writes JSON, CSV, SQLite databases and model checkpoints to a new `demo-*` directory. Press Ctrl+C to stop. Use `--check` to exit automatically, or `--web-port 8081` to use another port.
+The launcher starts the server, dashboard, a trusted relay and three isolated bank workers using WebAssembly or Docker. It validates the completed session and writes JSON, CSV, SQLite databases and model checkpoints to a new `demo-*` directory. Press Ctrl+C to stop. Use `--check` to exit automatically, or `--web-port 8081` to use another port.
 
 | Command | Experiment |
 |---|---|
@@ -73,7 +73,7 @@ To run the live isolation test, set `TRUSTFED_DOCKER_TEST=1` in the shell enviro
 
 ## Privacy and rounds
 
-The prototype computes a sum of unit-normalized fraud vectors in each container. On each round the bank adds fresh Gaussian noise, scales by ten divided by its fixed shard size and blends the estimate into the last global model with weight 1 divided by the round number. FedAvg combines these updates. For R rounds the per-release noise standard deviation is `DP_NOISE_MULTIPLIER × sqrt(R)`. This keeps the final Gaussian privacy cost and expected final noise variance comparable to one release. Additional rounds provide intermediate estimates. They do not imply higher accuracy.
+Each prototype worker computes a sum of unit-normalized fraud vectors. On each round the bank adds fresh Gaussian noise, scales by ten divided by its fixed shard size and blends the estimate into the last global model with weight 1 divided by the round number. FedAvg combines these updates. For R rounds the per-release noise standard deviation is `DP_NOISE_MULTIPLIER × sqrt(R)`. This keeps the final Gaussian privacy cost and expected final noise variance comparable to one release. Additional rounds provide intermediate estimates. They do not imply higher accuracy.
 
 The relay stores a separate SQLite ledger for each bank. The default budget is ε = 10 at δ = 0.00001. The live dashboard reports the highest submitted cumulative epsilon. A reservation may exceed the last submitted value if an update fails. Each demo is a fresh experiment on public data. Repeated experiments on private records would require accounting across runs.
 
