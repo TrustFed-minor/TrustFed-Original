@@ -20,3 +20,5 @@ jobs:
       - run: docker pull python:3.12-slim
       - run: TRUSTFED_DOCKER_TEST=1 python -m pytest
       - run: python -m trustfed.demo --synthetic --check --rounds 20
+      - run: docker build -f Dockerfile.bank -t trustfed-neural:local .
+      - run: python -m trustfed.demo --neural --synthetic --rounds 2 --web-port 8081 --check

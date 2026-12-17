@@ -10,6 +10,7 @@ trustfed/**
 !trustfed/privacy/
 !trustfed/privacy/*.py
 !trustfed/client/
+trustfed/client/*
 !trustfed/client/__init__.py
 !trustfed/client/worker.py
 **/__pycache__/
