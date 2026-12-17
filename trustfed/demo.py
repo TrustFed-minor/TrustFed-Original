@@ -57,11 +57,16 @@ def main():
     source.add_argument(
         "--creditcard", action="store_true", help="Use the public credit-card CSV (download once)"
     )
+    parser.add_argument("--runtime", choices=["wasm", "docker"], help="Bank isolation runtime")
     args = parser.parse_args()
-    try:
-        subprocess.run(["docker", "info"], check=True, stdout=subprocess.DEVNULL, timeout=30)
-    except (OSError, subprocess.SubprocessError):
-        parser.error("Start Docker Desktop with Linux containers. Isolation is mandatory.")
+    if args.neural and args.runtime == "wasm":
+        parser.error("Neural mode requires --runtime docker")
+    runtime = args.runtime or ("wasm" if os.name == "nt" and not args.neural else "docker")
+    if runtime == "docker":
+        try:
+            subprocess.run(["docker", "info"], check=True, stdout=subprocess.DEVNULL, timeout=30)
+        except (OSError, subprocess.SubprocessError):
+            parser.error("Start Docker or run the prototype with --runtime wasm")
     if args.rounds < 1:
         parser.error("--rounds must be positive")
     if args.neural:
@@ -76,6 +81,7 @@ def main():
     folder = Path(tempfile.mkdtemp(prefix="demo-", dir=Path.cwd()))
     env = dict(
         os.environ,
+        PYTHONUTF8="1",
         SERVER_HOST="127.0.0.1",
         SERVER_PORT=str(port),
         FL_API_SECRET=secrets.token_hex(24),
@@ -97,7 +103,9 @@ def main():
         env["DATA_DATASET_PATH"] = str(public_data())
         env["FL_POS_WEIGHT"] = "25"
         env["FL_BATCH_SIZE"] = "256"
+    env["TRUSTFED_RUNTIME"] = runtime
     env["FL_STRATEGY"] = "sgd" if args.neural else "prototype"
+    print(f"Starting three isolated banks using {runtime} for {args.rounds} rounds", flush=True)
     env["TRUSTFED_DEMO_SOURCE"] = "Synthetic" if args.synthetic else "ULB credit card"
     children = []
 

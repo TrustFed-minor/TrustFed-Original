@@ -4,6 +4,7 @@ import json
 import math
 import os
 import subprocess
+import struct
 from contextlib import ExitStack
 
 import pytest
@@ -11,6 +12,7 @@ import torch
 from torch.utils.data import TensorDataset
 
 from trustfed.client.node import BankRelay
+from trustfed.client.sandbox import PrototypeBank
 from trustfed.client.worker import private_sum, refine
 from trustfed.config import FL_CONFIG, MODEL_CONFIG
 from trustfed.privacy.dp_engine import epsilon
@@ -20,6 +22,22 @@ def test_round_composition():
     assert epsilon(((2.0 * math.sqrt(20), 1.0, 20),), 1e-5) == pytest.approx(
         epsilon(((2.0, 1.0, 1),), 1e-5)
     )
+
+
+def test_wasm_bank_memory_and_rounds():
+    rows = torch.zeros(513, 31)
+    rows[-1, :2] = torch.tensor([3., 4.])
+    rows[-1, -1] = 1
+    with ExitStack() as stack:
+        first = PrototypeBank(rows.numpy(), 0.)
+        stack.callback(first.close)
+        second = PrototypeBank(torch.zeros_like(rows).numpy(), 0.)
+        stack.callback(second.close)
+        packet = struct.Struct("<31f")
+        initial = packet.pack(*([1.] * 31))
+        assert packet.unpack(first.update(initial))[:2] == pytest.approx([6/513, 8/513])
+        assert packet.unpack(second.update(initial)) == (0.,) * 31
+        assert packet.unpack(first.update(initial))[0] == pytest.approx((1 + 6/513) / 2)
 
 
 def test_iterative_prototype():

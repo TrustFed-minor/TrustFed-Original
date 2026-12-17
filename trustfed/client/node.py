@@ -1,4 +1,4 @@
-"""Trusted host relay. Docker workers cannot choose an identity, URL or file path."""
+"""Trusted relay for isolated Docker and WebAssembly bank workers."""
 
 import base64
 import io
@@ -93,17 +93,26 @@ class BankRelay:
             mu=FL_CONFIG.prox_mu,
         )
         self.process = None
+        self.sandbox = None
 
     def start(self, dataset):
+        x, y = dataset[:]
+        if x.shape != (self.n, 30):
+            raise ValueError("Expected 30 input features")
+        rows = torch.cat((x, y[:, None]), dim=1).numpy().astype("<f4")
+        if os.getenv("TRUSTFED_RUNTIME") == "wasm":
+            if self.neural:
+                raise ValueError("WebAssembly supports the prototype only")
+            from trustfed.client.sandbox import PrototypeBank
+
+            self.sandbox = PrototypeBank(rows, self.config["sigma"])
+            return
         self.process = subprocess.Popen(
             docker_command(self.name, self.neural), stdin=subprocess.PIPE, stdout=subprocess.PIPE
         )
         pipe = self.process.stdin
         pipe.write((json.dumps(self.config) + "\n").encode())
-        x, y = dataset[:]
-        if x.shape != (self.n, 30):
-            raise ValueError("Expected 30 input features")
-        pipe.write(torch.cat((x, y[:, None]), dim=1).numpy().astype("<f4").tobytes())
+        pipe.write(rows.tobytes())
         pipe.flush()
         if self.process.stdout.read(5) != b"READY":
             raise RuntimeError(f"Isolated worker failed to start for {self.bank}")
@@ -112,10 +121,14 @@ class BankRelay:
         total = self.engine.reserve(self.batches, 1)
         self.model.load_state_dict(state)
         weights = torch.nn.utils.parameters_to_vector(self.model.parameters()).detach()
-        self.process.stdin.write(self.packet.pack(*weights.tolist()))
-        self.process.stdin.flush()
-        # Fixed-size numeric protocol. Never deserialize a worker-supplied pickle.
-        values = self.packet.unpack(self.process.stdout.read(self.packet.size))
+        packet = self.packet.pack(*weights.tolist())
+        if self.sandbox is not None:
+            result = self.sandbox.update(packet)
+        else:
+            self.process.stdin.write(packet)
+            self.process.stdin.flush()
+            result = self.process.stdout.read(self.packet.size)
+        values = self.packet.unpack(result)
         if not all(map(math.isfinite, values)):
             raise ValueError("Non-finite update")
         torch.nn.utils.vector_to_parameters(torch.tensor(values), self.model.parameters())
@@ -128,6 +141,9 @@ class BankRelay:
         )
 
     def close(self):
+        if self.sandbox is not None:
+            self.sandbox.close()
+            self.sandbox = None
         if self.process:
             self.process.stdin.close()
             try:

@@ -629,6 +629,7 @@ def get_summary(db: Session = Depends(get_db)) -> dict:
         "strategy": FL_CONFIG.strategy,
         "dataset": os.getenv("TRUSTFED_DEMO_SOURCE", "Configured dataset"),
         "isolated_demo": bool(os.getenv("TRUSTFED_DEMO_SOURCE")),
+        "runtime": os.getenv("TRUSTFED_RUNTIME"),
         "status": status,
         "current_round": APP_STATE.current_round,
         "total_rounds": APP_STATE.total_rounds,

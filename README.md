@@ -4,20 +4,21 @@ TrustFed simulates three financial institutions training a fraud detector with F
 
 ## Run 20 isolated rounds on real transactions
 
-Install **Docker Desktop** and start it in Linux container mode. Linux users can use Docker Engine. Verify that `docker info` works under your account. Use a fresh Python 3.12 environment. The launcher stops if Docker is unavailable.
+Windows uses WebAssembly by default for the prototype. Each bank runs in its own Wasmtime store with private memory and no filesystem, network or host function imports. The trusted Python relay reads the CSV, sends each bank its own rows and supplies fresh Gaussian noise. The host account can access the dataset and relay memory. Run only trusted Python code on the host.
 
 ### Windows PowerShell
 
 From the project root, run
 
 ```powershell
-py -3.12 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install torch==2.7.1 --index-url https://download.pytorch.org/whl/cpu
+py -3.14 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -e .
 .\.venv\Scripts\python.exe -m trustfed.demo
 ```
 
 ### Linux and macOS
+
+These platforms default to Docker. Use `--runtime wasm` to run without Docker.
 
 ```bash
 python3.12 -m venv .venv
@@ -37,7 +38,7 @@ The launcher starts the server, dashboard and a trusted relay and three network-
 | `python -m trustfed.demo --synthetic --check` | Synthetic smoke test with the same isolation |
 | `python -m pytest -q` | Unit and integration tests |
 
-The first run pulls the Python 3.12 slim image. The real-data path fails on a missing download or invalid checksum. Synthetic data requires an explicit flag. The dataset is real, and the three banks are simulated. Read [EVALUATION.md](EVALUATION.md) before interpreting the results.
+The first Docker run pulls the Python 3.12 slim image. The real-data path fails on a missing download or invalid checksum. Synthetic data requires an explicit flag. The dataset is real, and the three banks are simulated. Read [EVALUATION.md](EVALUATION.md) before interpreting the results.
 
 ### Optional neural DP-SGD
 
@@ -60,7 +61,9 @@ python -m trustfed.explain artifacts/creditcard/example.pt data/creditcard.csv -
 
 The result contains a ranking score, the validation-selected threshold, the alert decision and signed feature contributions to the logit. Integrated gradients use a zero reference in transformed feature space. The score is uncalibrated. PCA features such as V3 have no verified business interpretation. Use only trusted checkpoints created by this version.
 
-## Local isolation
+## Docker isolation (optional on Windows)
+
+Start Docker Desktop with Linux containers and use `--runtime docker` for process isolation. Neural training always requires Docker.
 
 The host splits the verified dataset, reserves privacy budgets, runs the server and dashboard, and starts the relay. Each bank is a separate non-root Linux container with a read-only image, private temporary storage, dropped capabilities, no host mounts, no Docker socket, and no network beyond private loopback. No worker receives the server key. The host sends only that bank’s training rows and the current global model through a dedicated pipe. Workers return fixed-length numeric vectors. The relay assigns identities, sizes and budgets and rejects non-finite values. Use the demo launcher instead of the former separate client commands.
 
