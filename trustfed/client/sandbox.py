@@ -87,3 +87,36 @@ class PrototypeBank:
 
     def close(self):
         self.store.close()
+
+
+def serve():
+    import json
+    import sys
+
+    import numpy as np
+
+    source, sink = sys.stdin.buffer, sys.stdout.buffer
+    config = json.loads(source.readline(4096))
+    count = config["n"]
+    if count <= 0 or config["size"] != 31 or config["neural"]:
+        raise ValueError("Invalid prototype configuration")
+    rows = np.frombuffer(source.read(count * 124), dtype="<f4").reshape(count, 31)
+    bank = PrototypeBank(rows, config["sigma"])
+    del rows
+    try:
+        sink.write(b"READY")
+        sink.flush()
+        for _ in range(config["rounds"]):
+            packet = source.read(124)
+            if not packet:
+                break
+            if len(packet) != 124:
+                raise ValueError("Incomplete model")
+            sink.write(bank.update(packet))
+            sink.flush()
+    finally:
+        bank.close()
+
+
+if __name__ == "__main__":
+    serve()

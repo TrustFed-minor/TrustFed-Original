@@ -16,6 +16,7 @@ from __future__ import annotations
 import base64
 import datetime
 import io
+import hmac
 import logging
 import os
 import threading
@@ -27,7 +28,6 @@ from typing import Optional
 
 import torch
 from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Query
-from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
@@ -194,27 +194,17 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
-
-
-# ---------------------------------------------------------------------------
-# Auth
-# ---------------------------------------------------------------------------
-
-def verify_auth(x_api_key: str = Header(...)) -> None:
-    """Validate the shared API secret."""
-    if x_api_key != SERVER_CONFIG.api_secret:
+def verify_auth(x_api_key: str = Header("")) -> None:
+    if not x_api_key or not hmac.compare_digest(x_api_key.encode(), SERVER_CONFIG.api_secret.encode()):
+        logger.warning("Security alert: rejected unauthorized API request")
         raise HTTPException(status_code=401, detail="Invalid API key")
 
 
-# ---------------------------------------------------------------------------
-# Pydantic schemas
-# ---------------------------------------------------------------------------
+def verify_monitor(x_api_key: str = Header("")) -> None:
+    key = os.environ.get("TRUSTFED_MONITOR_KEY")
+    if not key or not hmac.compare_digest(x_api_key.encode(), key.encode()):
+        verify_auth(x_api_key)
+
 
 class RegisterRequest(BaseModel):
     client_id: str = Field(pattern=r"^[A-Za-z0-9_-]{1,64}$")
@@ -593,7 +583,7 @@ def receive_update(
 
 # -- Metrics / monitoring ---------------------------------------------------
 
-@app.get("/metrics/rounds", dependencies=[Depends(verify_auth)])
+@app.get("/metrics/rounds", dependencies=[Depends(verify_monitor)])
 def get_round_metrics(db: Session = Depends(get_db)) -> dict:
     """Return per-round metrics for the current session."""
     if APP_STATE.session_id is None:
@@ -625,7 +615,7 @@ def get_round_metrics(db: Session = Depends(get_db)) -> dict:
     }
 
 
-@app.get("/metrics/summary", dependencies=[Depends(verify_auth)])
+@app.get("/metrics/summary", dependencies=[Depends(verify_monitor)])
 def get_summary(db: Session = Depends(get_db)) -> dict:
     """High-level dashboard summary."""
     status = "idle"
@@ -663,7 +653,7 @@ def get_summary(db: Session = Depends(get_db)) -> dict:
     }
 
 
-@app.get("/metrics/clients", dependencies=[Depends(verify_auth)])
+@app.get("/metrics/clients", dependencies=[Depends(verify_monitor)])
 def get_client_metrics(db: Session = Depends(get_db)) -> dict:
     """Return per-client update history."""
     if APP_STATE.session_id is None:
@@ -689,7 +679,7 @@ def get_client_metrics(db: Session = Depends(get_db)) -> dict:
     }
 
 
-@app.get("/metrics/export", dependencies=[Depends(verify_auth)])
+@app.get("/metrics/export", dependencies=[Depends(verify_monitor)])
 def export_session_report(
     format: str = Query("json", pattern="^(json|csv)$"),
     db: Session = Depends(get_db),

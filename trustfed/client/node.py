@@ -9,6 +9,7 @@ import secrets
 import struct
 import subprocess
 import time
+import sys
 from dataclasses import replace
 from pathlib import Path
 
@@ -94,23 +95,26 @@ class BankRelay:
             mu=FL_CONFIG.prox_mu,
         )
         self.process = None
-        self.sandbox = None
+        self.wasm = os.getenv("TRUSTFED_RUNTIME") == "wasm"
 
     def start(self, dataset):
         x, y = dataset[:]
         if x.shape != (self.n, 30):
             raise ValueError("Expected 30 input features")
         rows = torch.cat((x, y[:, None]), dim=1).numpy().astype("<f4")
-        if os.getenv("TRUSTFED_RUNTIME") == "wasm":
-            if self.neural:
-                raise ValueError("WebAssembly supports the prototype only")
-            from trustfed.client.sandbox import PrototypeBank
-
-            self.sandbox = PrototypeBank(rows, self.config["sigma"])
-            return
-        self.process = subprocess.Popen(
-            docker_command(self.name, self.neural), stdin=subprocess.PIPE, stdout=subprocess.PIPE
-        )
+        if self.wasm:
+            if self.neural or self.packet.size != 124:
+                raise ValueError("WebAssembly requires the 30-feature prototype")
+            safe_env = {key: os.environ[key] for key in ("SYSTEMROOT", "WINDIR", "TEMP", "TMP")
+                        if key in os.environ}
+            self.process = subprocess.Popen(
+                [sys.executable, "-I", str(Path(__file__).with_name("sandbox.py").resolve())],
+                env=safe_env, close_fds=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            )
+        else:
+            self.process = subprocess.Popen(
+                docker_command(self.name, self.neural), stdin=subprocess.PIPE, stdout=subprocess.PIPE
+            )
         pipe = self.process.stdin
         pipe.write((json.dumps(self.config) + "\n").encode())
         pipe.write(rows.tobytes())
@@ -123,12 +127,11 @@ class BankRelay:
         self.model.load_state_dict(state)
         weights = torch.nn.utils.parameters_to_vector(self.model.parameters()).detach()
         packet = self.packet.pack(*weights.tolist())
-        if self.sandbox is not None:
-            result = self.sandbox.update(packet)
-        else:
-            self.process.stdin.write(packet)
-            self.process.stdin.flush()
-            result = self.process.stdout.read(self.packet.size)
+        if not torch.isfinite(weights).all():
+            raise ValueError("Rejected non-finite global weights")
+        self.process.stdin.write(packet)
+        self.process.stdin.flush()
+        result = self.process.stdout.read(self.packet.size)
         values = self.packet.unpack(result)
         if not all(map(math.isfinite, values)):
             raise ValueError("Non-finite update")
@@ -142,15 +145,18 @@ class BankRelay:
         )
 
     def close(self):
-        if self.sandbox is not None:
-            self.sandbox.close()
-            self.sandbox = None
         if self.process:
-            self.process.stdin.close()
+            try:
+                self.process.stdin.close()
+            except BrokenPipeError:
+                pass
             try:
                 self.process.wait(timeout=5)
             except subprocess.TimeoutExpired:
-                subprocess.run(["docker", "stop", "-t", "1", self.name], timeout=20, check=False)
+                if self.wasm:
+                    self.process.kill()
+                else:
+                    subprocess.run(["docker", "stop", "-t", "1", self.name], timeout=20, check=False)
                 self.process.wait(timeout=10)
             self.process.stdout.close()
 
@@ -166,11 +172,20 @@ def run_banks():
     rounds = FL_CONFIG.num_rounds
     folder = Path(os.environ["CHECKPOINT_DIR"])
 
-    def post(path, payload):
-        response = requests.post(base + path, headers=headers, json=payload, timeout=60)
+    def exchange(method, path, **kwargs):
+        response = session.request(method, base + path, headers=headers, timeout=60,
+                                   allow_redirects=False, **kwargs)
+        if 300 <= response.status_code < 400:
+            raise RuntimeError("Blocked unexpected server redirect")
         response.raise_for_status()
+        return response
+
+    def post(path, payload):
+        exchange("POST", path, json=payload)
 
     with ExitStack() as stack:
+        session = stack.enter_context(requests.Session())
+        session.trust_env = False
         banks = []
         for i in range(3):
             train, _ = data.get_client_datasets(i)
@@ -179,9 +194,12 @@ def run_banks():
             bank.start(train)
             banks.append(bank)
             post("/client/register", {"client_id": bank.bank})
+        if len({b.process.pid for b in banks}) != 3 or any(b.process.poll() is not None for b in banks):
+            raise RuntimeError("Expected three independent bank workers")
+        print("Verified three independent worker processes", flush=True)
         post("/session/start", {"name": "Isolated banks", "num_rounds": rounds})
         for step in range(1, rounds + 1):
-            response = requests.get(base + "/model/weights", headers=headers, timeout=30)
+            response = exchange("GET", "/model/weights")
             response.raise_for_status()
             payload = response.json()
             if payload["round"] != step - 1 or not payload["is_training_active"]:
@@ -190,7 +208,7 @@ def run_banks():
             state = torch.load(io.BytesIO(raw), map_location="cpu", weights_only=True)
             for bank in banks:
                 post("/model/update", bank.update(state) | {"round_number": step})
-            summary = requests.get(base + "/metrics/summary", headers=headers, timeout=30)
+            summary = exchange("GET", "/metrics/summary")
             summary.raise_for_status()
             metrics = summary.json()
             if metrics["current_round"] != step:

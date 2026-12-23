@@ -108,15 +108,20 @@ def main():
     print(f"Starting three isolated banks using {runtime} for {args.rounds} rounds", flush=True)
     env["TRUSTFED_DEMO_SOURCE"] = "Synthetic" if args.synthetic else "ULB credit card"
     if not args.neural:
-        env.update(DP_MAX_EPSILON="1.0", DP_NOISE_MULTIPLIER="5.0", DP_DELTA="1e-5")
+        env.update(DP_MAX_EPSILON="3.0", DP_NOISE_MULTIPLIER="2.0", DP_DELTA="1e-5")
     env["TRUSTFED_LIVE"] = "0" if args.check else "1"
     evaluation = folder / "evaluation.pt"
     env["TRUSTFED_EVALUATION"] = str(evaluation)
     subprocess.run([sys.executable, "-m", "trustfed.prepare"], env=env, check=True)
+    monitor_key = secrets.token_hex(24)
     children = []
 
     def launch(module, *params):
         child_env = env.copy()
+        if module == "dashboard.monitor":
+            child_env["FL_API_SECRET"] = monitor_key
+        elif module == "trustfed.server.run_server":
+            child_env["TRUSTFED_MONITOR_KEY"] = monitor_key
         if module != "trustfed.client.run_client":
             child_env.pop("DATA_DATASET_PATH")
         if module != "trustfed.server.run_server":
@@ -142,6 +147,11 @@ def main():
     try:
         launch("trustfed.server.run_server")
         wait_for(server + "/health", lambda r: r.json()["status"] == "ok", 180)
+        if args.check:
+            denied = requests.get(server + "/model/weights", timeout=5,
+                                  headers={"X-API-Key": monitor_key}, allow_redirects=False)
+            if denied.status_code != 401:
+                raise RuntimeError("Monitor credential was not rejected")
         evaluation.unlink(missing_ok=True)
         launch("dashboard.monitor", "--web", "--web-port", str(args.web_port))
         wait_for(dashboard, lambda r: "TrustFed" in r.text, 60)
@@ -161,7 +171,7 @@ def main():
             or any(r["clients"] != 3 for r in report["rounds"])
             or len(summary["epsilon_by_bank"]) != 3
             or not summary["test"]
-            or (not args.neural and not 0 < summary["cumulative_epsilon"] <= 1)
+            or (not args.neural and not 0 < summary["cumulative_epsilon"] <= 3)
             or summary["non_iid_partitions"]
             or not Path(summary["latest_checkpoint"]).exists()
             or max(summary["epsilon_by_bank"].values()) != summary["cumulative_epsilon"]

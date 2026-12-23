@@ -47,7 +47,7 @@ HEADERS = {"X-API-Key": SERVER_CONFIG.api_secret}
 
 def _get(path: str) -> dict:
     try:
-        resp = requests.get(BASE_URL + path, headers=HEADERS, timeout=5)
+        resp = requests.get(BASE_URL + path, headers=HEADERS, timeout=5, allow_redirects=False)
         resp.raise_for_status()
         return resp.json()
     except Exception as exc:
@@ -56,7 +56,7 @@ def _get(path: str) -> dict:
 
 def _get_raw(path: str) -> tuple[bytes, str, int]:
     try:
-        resp = requests.get(BASE_URL + path, headers=HEADERS, timeout=10)
+        resp = requests.get(BASE_URL + path, headers=HEADERS, timeout=10, allow_redirects=False)
         return resp.content, resp.headers.get("content-type", "application/octet-stream"), resp.status_code
     except Exception as exc:
         return str(exc).encode("utf-8"), "text/plain", 502
