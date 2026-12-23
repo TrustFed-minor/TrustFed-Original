@@ -1,0 +1,104 @@
+<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>TrustFed · Operations</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse at 24% 0%,#0c344c,transparent 60%),#040e1d;color:#effaff;font:14px system-ui;min-height:100vh}main{max-width:1380px;margin:auto;padding:26px 4%}header,.row,nav{display:flex;align-items:center;gap:12px;flex-wrap:wrap}header{margin-bottom:22px}h1,h2,p{margin:0}h1{font-size:24px;letter-spacing:-1px}h2{font-size:16px;margin-bottom:14px}small,p,label{color:#92b4ca;font-size:13px}strong{font-size:26px;display:block;margin-top:6px;font-variant-numeric:tabular-nums}button,input{font:inherit;color:inherit;background:#10304b;border:1px solid #285271;padding:9px 14px;border-radius:9px}button{cursor:pointer;font-weight:600}button:hover{border-color:#38d9ff}button:disabled{opacity:.36;cursor:default}input{width:82px}.primary{background:#4aeee0;color:#05243a;border:none}.danger{color:#ffa17e}.right{margin-left:auto}nav{margin-bottom:16px}.cards,.grid,.banks{display:grid;gap:14px;grid-template-columns:repeat(4,1fr)}.grid{grid-template-columns:1.65fr 1fr;margin-top:14px}.banks{grid-template-columns:repeat(3,1fr)}article,dialog{background:linear-gradient(140deg,#102b43ed,#071a2df5);border:1px solid #214664;border-radius:18px;padding:19px;min-width:0;box-shadow:0 8px 24px #0003;color:inherit}article b,.mint{color:#47f0d0}.cards article:nth-child(2) strong{color:#47ceff}.cards article:nth-child(3) strong{color:#47f0d0}.badge{border:1px solid #23706f;color:#56f4dd;background:#0d353e;border-radius:20px;padding:6px 13px}.map{background:radial-gradient(ellipse,#0c4664,transparent 64%),linear-gradient(145deg,#0b2339,#071b2c)}svg{display:block;width:100%}.banks div{padding:12px;background:#06172799;border:1px solid #1b425d;border-radius:12px}.banks button,.banks small{display:block;margin-top:8px;font-size:12px}.feed{max-height:244px;overflow:auto}.feed div,td,th{padding:9px 5px;border-bottom:1px solid #1b374f;text-align:left;white-space:nowrap}.feed div{display:flex;gap:12px;font-size:13px}table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}th{color:#89b8cf;font-size:12px}.scroll{overflow:auto;max-height:300px}dialog{width:min(95%,1160px)}dialog::backdrop{background:#020816cc}.ring{display:grid;place-items:center;border-radius:50%;width:88px;height:88px;background:conic-gradient(#39e2cc var(--fill),#183d57 0)}.ring span{display:grid;place-items:center;background:#0b2035;border-radius:50%;width:72px;height:72px;font-size:18px;font-weight:bold}.flow{stroke-dasharray:7 10;animation:move .8s linear infinite}@keyframes move{to{stroke-dashoffset:-34}}#error{color:#ffae81}#logo{height:44px;width:44px}#trend{margin:10px 0}hr{border:0;border-top:1px solid #20405a;margin:16px 0}
+@media(max-width:870px){.grid{grid-template-columns:1fr}.cards{grid-template-columns:1fr 1fr}.banks{gap:5px}.banks div,.banks button{padding:7px}main{padding:12px}article{padding:12px}.right{margin-left:0}strong{font-size:21px}.feed div{font-size:11px}}
+</style>
+<main><header><svg id=logo viewBox="0 0 48 48"><path d="M24 3L43 10V24Q40 38 24 45Q8 38 5 24V10Z" stroke="#38ebdf" fill="#0e4c65" stroke-width="2"/><path d="M13 23L21 31L35 16" stroke="#54fff3" fill="none" stroke-width="4"/></svg><div><h1>TrustFed Operations</h1><p>Federated fraud detection · Local WebAssembly</p></div><span class="badge right" id=phase>Connecting</span><button onclick="source()">View dataset ↗</button></header>
+<nav><label>Rounds <input id=count type=number min=1 max=100 value=20></label><button class=primary id=start onclick="cmd('start?rounds='+$('count').value)">▶ Start training</button><button id=pause>Pause</button><button id=stop class=danger onclick="cmd('stop')">■ Stop</button><button class=right id=csv onclick="downloadReport('csv')">↓ CSV</button><button id=json onclick="downloadReport('json')">↓ JSON</button></nav>
+<p id=error role=alert></p>
+<section class=cards><article><small>ULB credit card · Public</small><strong>284,807</strong><p>Transactions · 30 features</p></article><article><small>Completed rounds</small><strong id=progress>0 / 20</strong><p id=updates>0 accepted updates</p></article><article><small>Validation F1</small><strong id=f1>—</strong><p id=recall>Recall —</p></article><article><small>Highest reported bank ε</small><strong id=eps>—</strong><p>Cap 3 · δ 0.00001</p></article></section>
+<section class=grid><article class=map><div class=row><h2>Bank network</h2><p class=right>Private workers · FedAvg</p></div>
+<svg viewBox="0 0 600 232" role=img aria-label="Bank connections to the aggregation server">
+<defs><pattern id=grid width=56 height=28 patternUnits=userSpaceOnUse><path d="M0 14L28 0L56 14L28 28Z" fill=none stroke="#25617b" opacity=".38"/></pattern>
+<linearGradient id=wall x2="0" y2="1"><stop stop-color="#2e99bf"/><stop offset="1" stop-color="#0d3254"/></linearGradient>
+<g id=bank><path d="M-64 0L0 -30L64 0L64 8L0 39L-64 8Z" fill="#082238" stroke="currentColor"/><path d="M-49 -6V-43L3 -30V15Z" fill="url(#wall)"/><path d="M3 15V-30L49 -46V-7Z" fill="#103b60"/><path d="M-52 -44L-22 -54L3 -22L49 -44L23 -76L-22 -55Z" fill="#176691" stroke="currentColor"/><path d="M-52 -44L-22 -55L3 -22Z" fill="#b3ecfa"/><path d="M-43 -36V-7M-32 -31V-3M-20 -27V2M-8 -22V7" stroke="#caf6ff" stroke-width="5"/><path d="M10 -18L43 -34M10 -8L43 -24M10 2L43 -14" stroke="currentColor" stroke-width="4"/></g></defs>
+<rect width=600 height=232 fill="url(#grid)"/><g id=paths></g>
+<g transform="translate(300 70)"><path d="M-70 0L0 31L70 0L0 -31Z" stroke="#42ffe2" fill="#115568"/>
+<g id=rack><path d="M-48 -9L0 11L48 -9V2L0 22L-48 2Z" fill="#0c2a49" stroke="#45e9ee"/><path d="M-48 -9L0 -29L48 -9L0 11Z" fill="#20819c" stroke="#9ffaff"/><circle cx="-38" cy="1" r="2" fill="#5dffd5"/></g><use href="#rack" y="-14"/><use href="#rack" y="-28"/></g><text x=369 y=40 fill="#bdfbff" font-size=12>Aggregation server</text></svg>
+<div class=banks id=banks></div><p style="margin-top:12px">Controls apply next round. Fewer than two available banks pauses training. Bank label counts withheld.</p></article>
+<article><h2>Validation history</h2><p><b>● F1</b>　<span style="color:#58baff">● Recall</span>　<span class=danger>● Precision</span></p><svg id=trend viewBox="0 0 380 156"></svg><hr><div class=row><div class=ring id=ring><span id=used>0%</span></div><div><h2>Privacy budget</h2><p>Base noise multiplier 2</p><p>Noise added inside each bank</p></div></div><hr><p id=test>Held-out results appear after the last round.</p></article></section>
+<section class=grid><article><h2>Round metrics</h2><div id=history class=scroll></div></article><article><h2>Live activity</h2><div class=feed id=events></div></article></section>
+<dialog id=viewer><button style="float:right" onclick="$('viewer').close()">Close</button><h2>ULB · Original public transactions</h2><p>Read directly from the verified CSV on this computer. V1–V28 are anonymized components. Class 1 means fraud.</p><br><label>First row <input id=offset type=number min=1 max=284807 value=1></label> <button onclick="source()">Show 10 rows</button><div class=scroll id=rows></div></dialog></main>
+<script>
+const $=id=>document.getElementById(id), pct=x=>x==null?'—':(x*100).toFixed(1)+'%'
+if(location.hash)sessionStorage.key=location.hash.slice(1)
+history.replaceState(null,'','/')
+async function api(path,method='GET'){
+ const r=await fetch('/'+path,{method,headers:{Authorization:'Bearer '+sessionStorage.key}})
+ if(!r.ok)throw Error((await r.json()).detail||'Connection failed')
+ return r
+}
+const names=['bank_A','bank_B','bank_C']
+function table(cols,rows){
+ const el=document.createElement('table')
+ for(const [i,row] of [cols,...rows].entries()){
+  const tr=el.insertRow()
+  for(const val of row){const cell=document.createElement(i?'td':'th');cell.textContent=val;tr.append(cell)}
+ }
+ return el
+}
+async function source(){
+ try{
+ const [cols,...data]=await(await api('source?start='+Number($('offset').value-1))).json()
+ $('rows').replaceChildren(table(cols,data));$('viewer').showModal()
+ }catch(e){alert(e.message)}
+}
+async function downloadReport(fmt){
+ try{const a=document.createElement('a');a.href=URL.createObjectURL(await(await api('report/'+fmt)).blob());a.download='trustfed.'+fmt;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),3000)}catch(e){alert(e.message)}
+}
+async function cmd(action){
+ try{await api('command/'+action,'POST');$('error').textContent=''}catch(e){$('error').textContent=e.message}
+}
+for(const bank of names){
+ const div=document.createElement('div')
+ div.innerHTML='<b>Bank '+bank.at(-1)+'</b><small></small><button disabled>Quarantine</button>'
+ $('banks').append(div)
+}
+function render(d){
+ const s=d.summary||{}, rs=d.rounds||[], v=s.validation||{},t=s.test, eps=s.cumulative_epsilon||0
+ $('phase').textContent=d.phase
+ $('start').disabled=$('count').disabled=!!d.busy
+ $('pause').disabled=$('stop').disabled=!d.busy||d.phase==='Stopping'
+ $('pause').textContent=d.paused?'Resume':'Pause'
+ $('pause').onclick=()=>cmd(d.paused?'resume':'pause')
+ $('csv').disabled=$('json').disabled=!d.reports
+ $('progress').textContent=rs.length+' / '+(d.phase==='Ready'?$('count').value:d.total)
+ $('updates').textContent=rs.reduce((a,r)=>a+r.clients,0)+' accepted updates'
+ $('f1').textContent=pct(v.f1)
+ $('recall').textContent='Recall '+pct(v.recall)
+ $('eps').textContent=eps.toFixed(4)
+ $('used').textContent=pct(eps/3)
+ $('ring').style.setProperty('--fill',pct(eps/3))
+ $('test').textContent=t?'Test · '+t.tp+' detected · '+t.fn+' missed · '+t.fp+' false alarms · F1 '+pct(t.f1):'Held-out results appear after the last round.'
+ $('paths').innerHTML=names.map((bank,i)=>{
+  const blocked=d.blocked?.includes(bank), status=d.banks?.[bank]||'Waiting',x=100+200*i
+  const div=$('banks').children[i],button=div.lastChild
+  div.children[1].textContent=blocked?'Quarantined':status
+  button.textContent=blocked?'Restore':'Quarantine'
+  button.className=blocked?'mint':'danger'
+  button.disabled=!d.busy
+  button.onclick=()=>cmd((blocked?'restore':'block')+'?bank='+bank)
+  const active=!blocked&&d.busy&&d.phase==='Training'&&['Validated','Sending update','Accepted'].includes(status)
+  const color=blocked?'#ff9368':active?'#53ffd6':'#3cb5ea'
+  return '<path d="M'+x+' 143 L300 90" stroke="'+color+'" stroke-width="3" class="'+(active?'flow':'')+'"/><use href="#bank" x="'+x+'" y="186" color="'+color+'"/>'
+ }).join('')
+ let graph=[0,.5,1].map(y=>'<path d="M38 '+(132-y*114)+'h330" stroke="#24465a"/><text x="0" y="'+(136-y*114)+'" fill="#8cacc4" font-size="11">'+y*100+'%</text>').join('')
+ for(const [field,color] of [['precision','#ffa17e'],['recall','#58baff'],['f1','#47f0d0']]){
+  const pts=rs.map((r,i)=>[38+330*i/Math.max(1,d.total-1),132-114*r[field]])
+  graph+='<polyline fill="none" stroke-width="2" stroke="'+color+'" points="'+pts.join(' ')+'"/>'+pts.map(([x,y])=>'<circle cx="'+x+'" cy="'+y+'" r="2.5" fill="'+color+'"/>').join('')
+ }
+ $('trend').innerHTML=graph+'<text x="38" y="153" fill="#8cacc4" font-size="11">Round 1</text><text x="310" y="153" fill="#8cacc4" font-size="11">Round '+d.total+'</text>'
+ $('history').replaceChildren(table(['Round','Banks','F1','Precision','Recall','Loss','ε'],rs.slice().reverse().map(r=>[r.round,r.clients,pct(r.f1),pct(r.precision),pct(r.recall),r.loss.toFixed(4),r.cumulative_epsilon.toFixed(3)])))
+ $('events').replaceChildren(...(d.events||[]).map(([time,n,b,msg])=>{
+ const div=document.createElement('div')
+ for(const [tag,value] of [['small',time+' · R'+n],['b',b.replace('bank_','Bank ')],['span',msg]]){const el=document.createElement(tag);el.textContent=value;div.append(el)}
+ return div}))
+ if(!rs.length)$('history').append('Waiting for the first aggregation.')
+ if(!d.events?.length)$('events').textContent='No bank updates yet.'
+}
+async function poll(){
+ try{render(await(await api('state')).json())}catch(e){$('phase').textContent='Disconnected';$('error').textContent=e.message}
+ setTimeout(poll,450)
+}
+poll()
+</script></html>

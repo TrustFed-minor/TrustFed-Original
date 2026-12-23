@@ -86,6 +86,7 @@ class AppState:
         # Pending updates for the current round: {client_id: update_dict}
         self._updates: dict[str, dict] = {}
         self._registered_clients: set[str] = set()
+        self.roster = None
         self._dropped_clients: set[str] = set()
         self._lock = threading.Lock()
         self._agg_lock = threading.RLock()
@@ -155,6 +156,8 @@ class AppState:
         and every active registered client has submitted an update this round.
         """
         with self._lock:
+            if self.roster is not None:
+                return set(self._updates) == self.roster
             min_required = FL_CONFIG.num_clients - len(self._dropped_clients)
             if len(self._registered_clients) < min_required:
                 return False
@@ -320,6 +323,7 @@ def _try_aggregate(db: Session, round_start: float, timed_out: bool = False) -> 
 
         # Advance state
         APP_STATE.current_round = target_round
+        APP_STATE.roster = None
         APP_STATE.clear_updates()
         APP_STATE.round_start_time = time.time()
 
@@ -348,6 +352,8 @@ def _straggler_watchdog() -> None:
         time.sleep(2)
         if not APP_STATE.is_training_active():
             continue
+        if os.getenv("TRUSTFED_PANEL") and not APP_STATE.num_responded():
+            continue  # Operator may be paused between rounds.
         if APP_STATE.round_start_time is None:
             continue
         elapsed = time.time() - APP_STATE.round_start_time
@@ -404,6 +410,7 @@ def start_session(req: SessionStartRequest, db: Session = Depends(get_db)) -> di
         APP_STATE.session_id = session.id
         APP_STATE.session_name = req.name
         APP_STATE.current_round = 0
+        APP_STATE.roster = None
         APP_STATE.total_rounds = num_rounds
         APP_STATE.failed = False
         APP_STATE.bank_eps = {}
@@ -510,6 +517,19 @@ def get_global_weights() -> dict:
 
 # -- Client update reception ------------------------------------------------
 
+@app.post("/session/roster", dependencies=[Depends(verify_auth)])
+def set_roster(banks: list[str], step: int):
+    with APP_STATE._agg_lock:
+        selected = set(banks)
+        if (not os.getenv("TRUSTFED_PANEL") or not APP_STATE.is_training_active()
+                or step != APP_STATE.current_round + 1 or APP_STATE.num_responded()
+                or not 2 <= len(selected) <= 3 or not selected.issubset(APP_STATE.active_client_ids())):
+            raise HTTPException(409, "Invalid round roster")
+        APP_STATE.roster = selected
+        APP_STATE.round_start_time = time.time()
+        return {"banks": sorted(selected)}
+
+
 @app.post("/model/update", dependencies=[Depends(verify_auth)])
 def receive_update(
     req: UpdateRequest,
@@ -527,6 +547,8 @@ def receive_update(
                 detail=f"Stale update: expected round {APP_STATE.current_round + 1}, got {req.round_number}",
             )
 
+        if os.getenv("TRUSTFED_PANEL") and req.client_id not in (APP_STATE.roster or set()):
+            raise HTTPException(403, "Bank outside round roster")
         if req.client_id not in APP_STATE.active_client_ids():
             raise HTTPException(403, "Register before submitting an update")
         if any(u["client_id"] == req.client_id for u in APP_STATE.get_updates()):

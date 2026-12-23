@@ -153,23 +153,33 @@ def main():
             if denied.status_code != 401:
                 raise RuntimeError("Monitor credential was not rejected")
         evaluation.unlink(missing_ok=True)
-        launch("dashboard.monitor", "--web", "--web-port", str(args.web_port))
-        wait_for(dashboard, lambda r: "TrustFed" in r.text, 60)
-        print("Monitor", dashboard, flush=True)
+        panel = os.getenv("TRUSTFED_PANEL")
+        if not panel:
+            launch("dashboard.monitor", "--web", "--web-port", str(args.web_port))
+            wait_for(dashboard, lambda r: "TrustFed" in r.text, 60)
+            print("Monitor", dashboard, flush=True)
         relay = launch("trustfed.client.run_client")
-        if relay.wait(timeout=300 + 200 * args.rounds) != 0:
+        if relay.wait(timeout=None if panel else 300 + 200 * args.rounds) != 0:
             raise RuntimeError("Bank relay failed. No unisolated fallback is allowed.")
-        report = requests.get(dashboard + "/export/json", timeout=10).json()
+        if panel and (Path(panel) / "stop").exists():
+            return
+        def export(fmt):
+            if panel:
+                return requests.get(server + "/metrics/export?format=" + fmt, timeout=10,
+                                    headers={"X-API-Key": monitor_key}, allow_redirects=False)
+            return requests.get(dashboard + "/export/" + fmt, timeout=10)
+
+        report = export("json").json()
         summary = report["summary"]
-        csv = requests.get(dashboard + "/export/csv", timeout=10)
+        csv = export("csv")
         csv.raise_for_status()
         if (
             summary["status"] != "completed"
-            or len(report["client_updates"]) != args.rounds * 3
+            or len(report["client_updates"]) != sum(r["clients"] for r in report["rounds"])
             or len(csv.text.splitlines()) != args.rounds + 1
             or summary["current_round"] != args.rounds
-            or any(r["clients"] != 3 for r in report["rounds"])
-            or len(summary["epsilon_by_bank"]) != 3
+            or any(r["clients"] not in ((2, 3) if panel else (3,)) for r in report["rounds"])
+            or len(summary["epsilon_by_bank"]) < (2 if panel else 3)
             or not summary["test"]
             or (not args.neural and not 0 < summary["cumulative_epsilon"] <= 3)
             or summary["non_iid_partitions"]
@@ -179,6 +189,8 @@ def main():
             raise RuntimeError(summary)
         (folder / "report.json").write_text(json.dumps(report, indent=2))
         (folder / "rounds.csv").write_bytes(csv.content)
+        if panel:
+            (Path(panel) / "reports").write_text(str(folder), encoding="utf8")
         print("Max bank epsilon:", summary["cumulative_epsilon"], "Test:", summary["test"])
         print("Verified three banks, dashboard, checkpoint and reports in", folder, flush=True)
         if not args.check:

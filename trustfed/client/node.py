@@ -198,7 +198,13 @@ def run_banks():
             raise RuntimeError("Expected three independent bank workers")
         print("Verified three independent worker processes", flush=True)
         post("/session/start", {"name": "Isolated banks", "num_rounds": rounds})
+        panel = os.getenv("TRUSTFED_PANEL")
+        if panel:
+            from dashboard.control import RoundControl
+            control = RoundControl(Path(panel), data.validation)
         for step in range(1, rounds + 1):
+            if panel and not control.ready(step):
+                return
             response = exchange("GET", "/model/weights")
             response.raise_for_status()
             payload = response.json()
@@ -206,11 +212,25 @@ def run_banks():
                 raise RuntimeError("Unexpected server round")
             raw = base64.b64decode(payload["state_dict_b64"])
             state = torch.load(io.BytesIO(raw), map_location="cpu", weights_only=True)
-            for bank in banks:
-                post("/model/update", bank.update(state) | {"round_number": step})
+            if panel:
+                updates = control.collect(banks, state, step)
+                if not updates:
+                    return
+                post(f"/session/roster?step={step}", list(updates))
+                for name, update in updates.items():
+                    control.event(name, "Sending update", step)
+                    post("/model/update", update | {"round_number": step})
+                    control.event(name, "Accepted", step)
+            else:
+                for bank in banks:
+                    post("/model/update", bank.update(state) | {"round_number": step})
             summary = exchange("GET", "/metrics/summary")
             summary.raise_for_status()
             metrics = summary.json()
+            if panel:
+                control.finish(metrics, exchange("GET", "/metrics/rounds").json()["rounds"])
+                if step < rounds:
+                    time.sleep(2)
             if metrics["current_round"] != step:
                 raise RuntimeError("Round was not aggregated")
             print(f"Completed round {step}/{rounds} | max bank epsilon "

@@ -35,6 +35,7 @@ data/*.parquet
 Thumbs.db
 
 demo-*/
+operator-*/
 checkpoints/
 data/*.csv
 *.sqlite-*

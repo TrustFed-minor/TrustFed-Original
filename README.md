@@ -1,5 +1,20 @@
 # TrustFed 2.0
 
+## Local operator dashboard
+
+From the project root on Windows, install the package and launch the console.
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -e .
+.\.venv\Scripts\python.exe -m dashboard.console
+```
+
+Open the full private link printed in PowerShell. Keep the fragment after # secret. Stop any previous monitor using port 8080. Select 1–100 rounds, then Start training. The first run downloads the verified ULB CSV. View dataset reads ten original public records locally. It does not reconstruct records from updates. The bank workers send noisy weights through the relay. Bank label counts stay hidden.
+
+Pause, stop, quarantine and restore apply between rounds. Keep at least two banks enabled. A restored bank keeps its own update count and privacy ledger. The session ends if fewer than two updates pass automatic screening. Automatic blocks last for that run. Investigate before restarting. The relay checks finite weights, prototype vector norm in (0, 15], zero bias and public validation ROC-AUC at least 0.35. These are heuristic checks that can miss poisoning or reject legitimate data. They do not inspect the semantic relevance of individual transactions. The operator console uses the prototype with base noise multiplier 2 and ε ceiling 3. The privacy gauge shows submitted updates only.
+
+Download reports after completion. Each new run creates fresh operator and demo directories and resets privacy accounting. Use only the public demo data. The trusted relay and local operator account have access to the original CSV. The older command below remains available for automatic runs with a read-only monitor.
+
 TrustFed simulates three financial institutions training a fraud detector with FastAPI, PyTorch, Opacus and SQLite. The simulator uses public or synthetic data. Keep it on loopback and use a single orchestrator worker.
 
 ## Run 20 isolated rounds on real transactions
