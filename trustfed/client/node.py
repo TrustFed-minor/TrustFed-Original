@@ -8,6 +8,7 @@ import os
 import secrets
 import struct
 import subprocess
+import time
 from dataclasses import replace
 from pathlib import Path
 
@@ -189,4 +190,13 @@ def run_banks():
             state = torch.load(io.BytesIO(raw), map_location="cpu", weights_only=True)
             for bank in banks:
                 post("/model/update", bank.update(state) | {"round_number": step})
-            print(f"Completed round {step}/{rounds}", flush=True)
+            summary = requests.get(base + "/metrics/summary", headers=headers, timeout=30)
+            summary.raise_for_status()
+            metrics = summary.json()
+            if metrics["current_round"] != step:
+                raise RuntimeError("Round was not aggregated")
+            print(f"Completed round {step}/{rounds} | max bank epsilon "
+                  f"{metrics['cumulative_epsilon']:.4f} | validation F1 "
+                  f"{metrics['validation']['f1']:.4f}", flush=True)
+            if step < rounds and os.environ.get("TRUSTFED_LIVE") == "1":
+                time.sleep(2)

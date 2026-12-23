@@ -412,6 +412,9 @@ WEB_HTML = """<!DOCTYPE html>
         </tr>`).join('');
 
       const shards = s.non_iid_partitions || [];
+      document.getElementById("shards-body").closest("table").hidden = !shards.length;
+      document.getElementById("shards-body").closest("table").previousElementSibling.textContent =
+        shards.length ? "Non-IID Bank Data Shards" : "Bank label counts withheld";
       document.getElementById('shards-body').innerHTML = shards.map(sh => `
         <tr>
           <td>Shard ${sh.client_id}</td>
@@ -447,8 +450,10 @@ WEB_HTML = """<!DOCTYPE html>
   }
 
   if (typeof Chart !== "undefined") initCharts();
-  refresh();
-  setInterval(refresh, 3000);
+  async function poll() {
+    try { await refresh(); } finally { setTimeout(poll, 750); }
+  }
+  poll();
 </script>
 </body>
 </html>

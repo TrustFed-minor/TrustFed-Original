@@ -59,9 +59,21 @@ class AppState:
 
     def __init__(self) -> None:
         self.aggregator = FedAvgAggregator()
-        self.partitioner = FederatedDataPartitioner()
-        self.validation = self.partitioner.validation
-        self.shards = self.partitioner.client_data_summary()
+        bundle = os.environ.get("TRUSTFED_EVALUATION")
+        if bundle:
+            evaluation = torch.load(bundle, map_location="cpu", weights_only=True)
+            self.validation = torch.utils.data.TensorDataset(*evaluation["validation"])
+            self.test_data = torch.utils.data.TensorDataset(*evaluation["test"])
+            self.features = evaluation["features"]
+            self.shards = []
+        else:
+            if os.environ.get("TRUSTFED_DEMO_SOURCE"):
+                raise RuntimeError("Demo server requires an evaluation bundle")
+            self.partitioner = FederatedDataPartitioner()
+            self.validation = self.partitioner.validation
+            self.test_data = self.partitioner.get_global_test_dataset()
+            self.features = list(self.partitioner._df.drop(columns="Class").columns)
+            self.shards = self.partitioner.client_data_summary()
         self.failed = False
 
         self.session_id: Optional[int] = None
@@ -264,10 +276,10 @@ def _try_aggregate(db: Session, round_start: float, timed_out: bool = False) -> 
         if target_round == APP_STATE.total_rounds:
             metrics["test"] = evaluate(
                 APP_STATE.aggregator.global_model,
-                APP_STATE.partitioner.get_global_test_dataset(), metrics["threshold"]
+                APP_STATE.test_data, metrics["threshold"]
             )
         metrics["strategy"] = FL_CONFIG.strategy
-        metrics["features"] = list(APP_STATE.partitioner._df.drop(columns="Class").columns)
+        metrics["features"] = APP_STATE.features
         APP_STATE.latest_metrics = metrics
 
         ckpt_path = APP_STATE.aggregator.save_checkpoint(metadata=metrics)

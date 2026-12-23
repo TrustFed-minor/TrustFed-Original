@@ -107,10 +107,21 @@ def main():
     env["FL_STRATEGY"] = "sgd" if args.neural else "prototype"
     print(f"Starting three isolated banks using {runtime} for {args.rounds} rounds", flush=True)
     env["TRUSTFED_DEMO_SOURCE"] = "Synthetic" if args.synthetic else "ULB credit card"
+    if not args.neural:
+        env.update(DP_MAX_EPSILON="1.0", DP_NOISE_MULTIPLIER="5.0", DP_DELTA="1e-5")
+    env["TRUSTFED_LIVE"] = "0" if args.check else "1"
+    evaluation = folder / "evaluation.pt"
+    env["TRUSTFED_EVALUATION"] = str(evaluation)
+    subprocess.run([sys.executable, "-m", "trustfed.prepare"], env=env, check=True)
     children = []
 
     def launch(module, *params):
-        p = subprocess.Popen([sys.executable, "-m", module, *params], env=env)
+        child_env = env.copy()
+        if module != "trustfed.client.run_client":
+            child_env.pop("DATA_DATASET_PATH")
+        if module != "trustfed.server.run_server":
+            child_env.pop("TRUSTFED_EVALUATION")
+        p = subprocess.Popen([sys.executable, "-m", module, *params], env=child_env)
         children.append(p)
         return p
 
@@ -131,6 +142,7 @@ def main():
     try:
         launch("trustfed.server.run_server")
         wait_for(server + "/health", lambda r: r.json()["status"] == "ok", 180)
+        evaluation.unlink(missing_ok=True)
         launch("dashboard.monitor", "--web", "--web-port", str(args.web_port))
         wait_for(dashboard, lambda r: "TrustFed" in r.text, 60)
         print("Monitor", dashboard, flush=True)
@@ -149,12 +161,15 @@ def main():
             or any(r["clients"] != 3 for r in report["rounds"])
             or len(summary["epsilon_by_bank"]) != 3
             or not summary["test"]
+            or (not args.neural and not 0 < summary["cumulative_epsilon"] <= 1)
+            or summary["non_iid_partitions"]
             or not Path(summary["latest_checkpoint"]).exists()
             or max(summary["epsilon_by_bank"].values()) != summary["cumulative_epsilon"]
         ):
             raise RuntimeError(summary)
         (folder / "report.json").write_text(json.dumps(report, indent=2))
         (folder / "rounds.csv").write_bytes(csv.content)
+        print("Max bank epsilon:", summary["cumulative_epsilon"], "Test:", summary["test"])
         print("Verified three banks, dashboard, checkpoint and reports in", folder, flush=True)
         if not args.check:
             print("Press Ctrl+C to close the demo.", flush=True)
@@ -166,6 +181,7 @@ def main():
             if child.poll() is None:
                 child.terminate()
             child.wait()
+        evaluation.unlink(missing_ok=True)
 
 
 if __name__ == "__main__":

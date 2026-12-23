@@ -6,6 +6,10 @@ TrustFed simulates three financial institutions training a fraud detector with F
 
 Windows uses WebAssembly by default for the prototype. Each bank runs in its own Wasmtime store with private memory and no filesystem, network or host function imports. The trusted Python relay reads the CSV, sends each bank its own rows and supplies fresh Gaussian noise. The host account can access the dataset and relay memory. Run only trusted Python code on the host.
 
+The demo prepares validation and test tensors in a trusted process. The aggregation server receives only those tensors and feature names for evaluation. It still receives individual bank updates and sizes. The relay and preparation process read the full file. All host processes share OS permissions, so this does not prevent a compromised server from opening the CSV. The loopback monitor is for a trusted local operator.
+
+Interactive runs print measured privacy spend and validation F1 after each aggregation and pause two seconds between rounds. The browser polls after 750 ms. Use `--check` for unpaced verification. The prototype refines a noisy fraud direction on a fixed dataset. It does not ingest a live stream. Older benchmark scores use different privacy settings.
+
 ### Windows PowerShell
 
 From the project root, run
@@ -75,6 +79,6 @@ To run the live isolation test, set `TRUSTFED_DOCKER_TEST=1` in the shell enviro
 
 Each prototype worker computes a sum of unit-normalized fraud vectors. On each round the bank adds fresh Gaussian noise, scales by ten divided by its fixed shard size and blends the estimate into the last global model with weight 1 divided by the round number. FedAvg combines these updates. For R rounds the per-release noise standard deviation is `DP_NOISE_MULTIPLIER × sqrt(R)`. This keeps the final Gaussian privacy cost and expected final noise variance comparable to one release. Additional rounds provide intermediate estimates. They do not imply higher accuracy.
 
-The relay stores a separate SQLite ledger for each bank. The default budget is ε = 10 at δ = 0.00001. The live dashboard reports the highest submitted cumulative epsilon. A reservation may exceed the last submitted value if an update fails. Each demo is a fresh experiment on public data. Repeated experiments on private records would require accounting across runs.
+The relay stores a separate SQLite ledger for each bank. The prototype demo caps each bank at ε = 1 at δ = 0.00001 with base noise multiplier 5. Neural mode retains its separate default cap of 10. The live dashboard reports the highest submitted cumulative epsilon. A reservation may exceed the last submitted value if an update fails. Each demo is a fresh experiment on public data. Repeated experiments on private records would require accounting across runs.
 
-The estimates assume fixed disjoint shards, public evaluation data and sizes, and add/remove adjacency with public slots. The simulator partitions by label and displays shard statistics. End-to-end privacy for the full system has not been established. Use only the public or synthetic demonstration data. Benchmark modules are trusted, in-process research simulations with seeded randomness and no isolation.
+The estimates assume fixed disjoint shards, public evaluation data and sizes, and add/remove adjacency with public slots. The simulator partitions by label and withholds shard label counts from the demo server. End-to-end privacy for the full system has not been established. Use only the public or synthetic demonstration data. Benchmark modules are trusted, in-process research simulations with seeded randomness and no isolation.
